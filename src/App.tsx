@@ -5,7 +5,7 @@ import { AccessDeniedGate, AuthView, VerificationGate } from './components/AuthV
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkspaceShell } from './components/WorkspaceShell';
 import { api, ApiClientError } from './lib/apiClient';
-import { auth, testFirestoreConnection } from './lib/firebase';
+import { auth, completeGoogleRedirectSignIn, testFirestoreConnection } from './lib/firebase';
 
 function ZBrainApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -80,6 +80,17 @@ function ZBrainApp() {
   }, []);
 
   useEffect(() => {
+    void completeGoogleRedirectSignIn().catch((err) => {
+      console.error('Google redirect sign-in failed:', err);
+      setSessionError({
+        code: (err as { code?: string })?.code || 'AUTH_REDIRECT_FAILED',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Unable to complete Google redirect sign-in. Please try again.',
+      });
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);

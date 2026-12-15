@@ -141,6 +141,7 @@ async function evaluateCitationFreshness(
   member: Member,
   citation: SavedCitationSnapshot,
   docCache: Map<string, KnowledgeDocument | null>,
+  publishedBySupersedesId: Map<string, KnowledgeDocument[]>,
   current: Date
 ): Promise<SavedAnswerFreshnessNotice | null> {
   const loadDoc = async (docId: string): Promise<KnowledgeDocument | null> => {
@@ -174,18 +175,8 @@ async function evaluateCitationFreshness(
   }
 
   if (liveDoc.status === 'PUBLISHED') {
-    const deptDocs = await store.queryCollection<KnowledgeDocument>(
-      auth.idToken,
-      `organizations/${member.orgId}`,
-      'documents',
-      [
-        { field: 'orgId', op: 'EQUAL', value: member.orgId },
-        { field: 'status', op: 'EQUAL', value: 'PUBLISHED' },
-        { field: 'ownerDepartmentId', op: 'EQUAL', value: liveDoc.ownerDepartmentId },
-      ],
-      50
-    );
-    const dueReplacement = deptDocs.find(
+    const candidates = publishedBySupersedesId.get(liveDoc.id) ?? [];
+    const dueReplacement = candidates.find(
       (d) =>
         d.id !== liveDoc.id &&
         d.supersedesId === liveDoc.id &&
@@ -293,6 +284,24 @@ export async function listSavedAnswersWithFreshness(
   );
 
   const docCache = new Map<string, KnowledgeDocument | null>();
+  const publishedBySupersedesId = new Map<string, KnowledgeDocument[]>();
+  if (sorted.length > 0) {
+    const permittedPublished = await listPermittedDocuments(
+      auth,
+      member,
+      { status: 'PUBLISHED' },
+      { store, now }
+    );
+    for (const d of permittedPublished) {
+      docCache.set(d.id, d);
+      if (d.supersedesId) {
+        const arr = publishedBySupersedesId.get(d.supersedesId) ?? [];
+        arr.push(d);
+        publishedBySupersedesId.set(d.supersedesId, arr);
+      }
+    }
+  }
+
   const views: SavedAnswerView[] = [];
 
   for (const record of sorted) {
@@ -304,6 +313,7 @@ export async function listSavedAnswersWithFreshness(
         member,
         citation,
         docCache,
+        publishedBySupersedesId,
         current
       );
       if (notice) notices.push(notice);

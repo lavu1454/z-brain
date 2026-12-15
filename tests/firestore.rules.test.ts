@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
 
-const rulesContent = fs.readFileSync(rulesPath, 'utf8');
+const rulesContent = fs.readFileSync(rulesPath, 'utf8').replace(/\r\n/g, '\n');
 const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
   projectId: string;
   firestoreDatabaseId: string;

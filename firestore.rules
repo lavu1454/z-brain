@@ -261,12 +261,46 @@ service cloud.firestore {
         && (oldDoc.policyKey == '' || repAfter.policyKey == oldDoc.policyKey);
     }
 
-    // Shared document update base invariant (auth, path IDs, blueprint schema, immutable anchors, server timestamp).
+    // Lean update-only document invariants: existing() was already validated by isValidDocument()
+    // at creation time, and every action branch constrains changed.hasOnly([...]) to known schema keys.
+    // Checking only mutable invariants keeps update rules well below Firestore's 1,000-expression cap.
+    function isValidDocumentUpdateInvariants(data) {
+      return data.keys().size() >= 33 && data.keys().size() <= 34
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category in ['POLICY', 'GUIDE', 'TRAINING', 'ANNOUNCEMENT', 'FINANCIAL', 'SYSTEM_RECORD', 'APPROVED_QA']
+        && data.sourceType in ['PDF', 'DOCX', 'XLSX', 'EML', 'TXT', 'JSON_CONNECTOR', 'APPROVED_QA']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.audience in ['ORG', 'DEPARTMENT', 'RESTRICTED']
+        && isValidAllowedUserIds(data.allowedUserIds)
+        && isValidAllowedUserIds(data.publishedAllowedUserIds)
+        && (data.audience == 'RESTRICTED' || data.allowedUserIds.size() == 0)
+        && (
+          (data.status == 'PUBLISHED' && data.audience == 'RESTRICTED' && data.publishedAllowedUserIds == data.allowedUserIds)
+          || (data.publishedAllowedUserIds.size() == 0 && (data.status != 'PUBLISHED' || data.audience != 'RESTRICTED'))
+        )
+        && data.policyKey is string && data.policyKey.size() <= 80
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 40
+        && data.effectiveFrom is string && data.effectiveFrom.size() == 10
+        && data.effectiveTo is string && (data.effectiveTo.size() == 0 || data.effectiveTo.size() == 10)
+        && data.status in ['UPLOADED', 'PROCESSING', 'PENDING_APPROVAL', 'PUBLISHED', 'FAILED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED']
+        && data.contentHash is string && data.contentHash.size() == 64
+        && isBoundedId(data.operationId)
+        && data.activeIndexGeneration is int && data.activeIndexGeneration >= 0 && data.activeIndexGeneration <= 1000
+        && data.stagingIndexGeneration is int && data.stagingIndexGeneration >= 0 && data.stagingIndexGeneration <= 1000
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100
+        && data.embeddingDimensions is int && (data.embeddingDimensions == 0 || data.embeddingDimensions == 768)
+        && data.sourceMetadata is map && data.sourceMetadata.size() <= 20
+        && data.errorCode is string && data.errorCode.size() <= 80
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && data.rejectionReason is string && data.rejectionReason.size() <= 400
+        && (!('approvedAt' in data) || data.approvedAt is timestamp);
+    }
+
+    // Shared document update base invariant (auth, path IDs, mutable invariants, immutable anchors, server timestamp).
     function isValidOrgDocumentUpdateBase(orgId, documentId) {
       return isVerifiedUser()
         && isValidId(orgId)
         && isValidId(documentId)
-        && isValidDocument(incoming(), orgId, documentId)
         && existing().status != 'ARCHIVED'
         && existing().status != 'SUPERSEDED'
         && incoming().id == existing().id
@@ -275,7 +309,7 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && exists(memberPath(orgId, request.auth.uid));
+        && isValidDocumentUpdateInvariants(incoming());
     }
 
     // Action 1: Processing / Recovery / Staging pipeline transitions
@@ -406,14 +440,21 @@ service cloud.firestore {
         && newDoc.contentHash == oldDoc.contentHash;
       let changed = request.resource.data.diff(resource.data).affectedKeys();
 
-      return isActiveMemberRecord(member, orgId)
+      return exists(memberPath(orgId, request.auth.uid))
+        && isActiveMemberRecord(member, orgId)
         && (
-          canRunPipelineDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed)
-          || canApprovePublishDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed)
-          || canSupersedePredecessorDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed)
-          || canRejectPendingDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed)
-          || canArchiveOrCancelDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed)
-          || canEditMetadataDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed)
+          (newDoc.status in ['PROCESSING', 'PENDING_APPROVAL', 'FAILED']
+            && canRunPipelineDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed))
+          || (oldDoc.status == 'PENDING_APPROVAL' && newDoc.status == 'PUBLISHED'
+            && canApprovePublishDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed))
+          || (oldDoc.status == 'PUBLISHED' && newDoc.status == 'SUPERSEDED'
+            && canSupersedePredecessorDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed))
+          || (oldDoc.status == 'PENDING_APPROVAL' && newDoc.status == 'REJECTED'
+            && canRejectPendingDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed))
+          || (newDoc.status == 'ARCHIVED'
+            && canArchiveOrCancelDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed))
+          || (newDoc.status == oldDoc.status
+            && canEditMetadataDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed))
         );
     }
 

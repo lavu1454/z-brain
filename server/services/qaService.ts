@@ -604,6 +604,8 @@ export async function answerQuestion(
       return { doc, chunks: [] as DocumentChunk[] };
     }
     const filters: QueryFilter[] = [
+      { field: 'orgId', op: 'EQUAL', value: member.orgId },
+      { field: 'documentId', op: 'EQUAL', value: doc.id },
       { field: 'indexGeneration', op: 'EQUAL', value: doc.activeIndexGeneration },
     ];
     const rows = await store.queryCollection<DocumentChunk>(

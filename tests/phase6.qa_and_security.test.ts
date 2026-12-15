@@ -10,9 +10,11 @@ import { validateAllowlistedConnectorUrl, ConnectorError } from '../server/servi
 import { sanitizePlainText } from '../server/services/documentParser.ts';
 import {
   approveAndPublishDocument,
+  archiveDocument,
   getPublishedRetrievableDocuments,
   uploadAndProcessFile,
 } from '../server/services/documentService.ts';
+import { runConnectorImport } from '../server/services/connectorService.ts';
 import {
   createEscalation,
   EscalationServiceError,
@@ -574,5 +576,153 @@ describe('Phase 6: AI Evaluation, Lifecycle Hardening, Security & Performance Su
 
     const sanitized = sanitizePlainText('Policy\u0000Text\u0007\r\nLine2');
     expect(sanitized).toBe('PolicyText\nLine2');
+  });
+
+  it('QAP Regression: uses rule-compliant Firestore queries for Saved Answers freshness & cross-dept Admin connector imports, pads 1-char filenames, and archives FAILED docs', async () => {
+    const recordedDocQueries: QueryFilter[][] = [];
+    const recordedChunkQueries: QueryFilter[][] = [];
+    const spyingAdapter = {
+      ...mem.adapter,
+      async queryCollection<T>(
+        token: string,
+        parentPath: string,
+        collectionId: string,
+        filters: QueryFilter[]
+      ): Promise<T[]> {
+        if (collectionId === 'documents') {
+          recordedDocQueries.push(filters);
+        } else if (collectionId === 'chunks') {
+          recordedChunkQueries.push(filters);
+        }
+        return mem.adapter.queryCollection<T>(token, parentPath, collectionId, filters);
+      },
+    };
+
+    const deps = { store: spyingAdapter, embedTexts: phase6Embed };
+
+    // 1. Short 1-char filename ('a.txt') normalizes title to >= 2 chars so Firestore rule passes
+    const shortDoc = await uploadAndProcessFile(
+      hrAuth,
+      hrOwner,
+      { buffer: Buffer.from('Short filename test document.', 'utf8'), originalname: 'a.txt', mimetype: 'text/plain' },
+      { category: 'POLICY', ownerDepartmentId: 'dept_hr', audience: 'ORG', effectiveFrom: '2025-01-01' },
+      deps
+    );
+    expect(shortDoc.title.length).toBeGreaterThanOrEqual(2);
+    await approveAndPublishDocument(hrAuth, hrOwner, shortDoc.id, deps);
+
+    // 2. Employee saves answer citing HR ORG doc, then checks freshness -> NO un-scoped [orgId, status, ownerDepartmentId] query allowed!
+    await saveAnswerForMember(
+      hrEmpAuth,
+      hrEmp,
+      {
+        title: 'Short doc answer',
+        question: 'What is in short doc?',
+        answerText: 'Short filename test document [S1].',
+        citations: [
+          {
+            documentId: shortDoc.id,
+            documentTitle: shortDoc.title,
+            documentVersion: '1.0',
+            departmentId: 'dept_hr',
+            departmentName: 'Human Resources',
+            sourceType: 'TXT',
+            chunkId: 'chk_g1_000',
+            locatorLabel: 'Lines 1-1',
+            excerpt: 'Short filename test document.',
+            contentHash: shortDoc.contentHash,
+          },
+        ],
+      },
+      { store: spyingAdapter }
+    );
+
+    recordedDocQueries.length = 0;
+    const savedViews = await listSavedAnswersWithFreshness(hrEmpAuth, hrEmp, {
+      store: spyingAdapter,
+    });
+    expect(savedViews.length).toBe(1);
+    expect(savedViews[0].freshness).toBe('CURRENT');
+    for (const q of recordedDocQueries) {
+      const fields = q.map((f) => f.field);
+      if (fields.includes('ownerDepartmentId') && fields.includes('status')) {
+        expect(fields).toContain('audience');
+      }
+    }
+
+    // 3. Cross-department DEPARTMENT connector import by Admin includes sourceType=JSON_CONNECTOR in duplicate check
+    const adminMember: Member = {
+      uid: 'uid_admin',
+      orgId: 'org_nova',
+      verifiedEmail: 'kee8165.001@gmail.com',
+      displayName: 'Alex Admin',
+      role: 'ADMIN',
+      departmentId: 'dept_general',
+      ownerDepartmentIds: [],
+      active: true,
+      invitationId: '',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    };
+    const adminAuth = {
+      uid: 'uid_admin',
+      emailLower: 'kee8165.001@gmail.com',
+      emailVerified: true,
+      displayName: 'Alex Admin',
+      idToken: 'tok-admin',
+    };
+    recordedDocQueries.length = 0;
+    const imported = await runConnectorImport(
+      adminAuth,
+      adminMember,
+      { sourceKind: 'SYNTHETIC_FIXTURE', departmentId: 'dept_it', audience: 'DEPARTMENT' },
+      deps
+    );
+    expect(imported.document.status).toBe('PENDING_APPROVAL');
+    const deptDupQuery = recordedDocQueries.find(
+      (q) =>
+        q.some((f) => f.field === 'audience' && f.value === 'DEPARTMENT') &&
+        q.some((f) => f.field === 'ownerDepartmentId' && f.value === 'dept_it')
+    );
+    expect(deptDupQuery?.some((f) => f.field === 'sourceType' && f.value === 'JSON_CONNECTOR')).toBe(
+      true
+    );
+
+    // 4. Knowledge Owner can archive a FAILED document cleanly
+    const corruptUpload = await uploadAndProcessFile(
+      hrAuth,
+      hrOwner,
+      { buffer: Buffer.from('not a valid pdf binary', 'utf8'), originalname: 'broken.pdf', mimetype: 'application/pdf' },
+      { title: 'Broken PDF', category: 'POLICY', ownerDepartmentId: 'dept_hr', audience: 'ORG' },
+      deps
+    );
+    expect(corruptUpload.status).toBe('FAILED');
+    const archived = await archiveDocument(hrAuth, hrOwner, corruptUpload.id, deps);
+    expect(archived.status).toBe('ARCHIVED');
+
+    // 5. Q&A chunk query includes orgId + documentId + indexGeneration to satisfy Firestore /chunks allow-list QAP rules
+    recordedChunkQueries.length = 0;
+    await answerQuestion(
+      hrEmpAuth,
+      hrEmp,
+      { question: 'What is in short doc?' },
+      {
+        store: spyingAdapter,
+        embedTexts: phase6Embed,
+        generateAnswer: async () => ({
+          grounded: true,
+          answer: 'Short filename test document [S1].',
+          citedRefIds: ['S1'],
+          reliabilityStatus: 'SUPPORTED',
+        }),
+      }
+    );
+    expect(recordedChunkQueries.length).toBeGreaterThan(0);
+    for (const q of recordedChunkQueries) {
+      const fields = q.map((f) => f.field);
+      expect(fields).toContain('orgId');
+      expect(fields).toContain('documentId');
+      expect(fields).toContain('indexGeneration');
+    }
   });
 });

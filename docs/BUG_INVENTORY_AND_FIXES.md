@@ -46,4 +46,28 @@
 ## 7. Historical Browser Console Observations (External)
 
 - `TypeError: Cannot set property fetch of #<Window> which has only a getter` originated from third-party browser extension script `chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/libs/requests.js` outside Z-Brain.
-- Historical `doc_0d0a32c4cd6a4671` permission failure occurred prior to updated rules deployments; latest `firestore.rules` passed `eslint.config.js` security rule checks and deployed cleanly.
+- Historical `doc_0d0a32c4cd6a4671` permission failure occurred prior to the `1,000`-expression rule fix below.
+
+## 8. Firestore `UPDATE` `403 PERMISSION_DENIED` (1,000-Expression Evaluation Limit)
+
+- **Symptom:** Knowledge Hub uploads, processing transitions (`UPLOADED -> PROCESSING -> PENDING_APPROVAL`), recovery/cancel updates, and Admin `JSON_CONNECTOR` imports (`POST /api/connectors/import`) intermittently/persistently failed on Cloud Firestore with `403 PERMISSION_DENIED`.
+- **Root Cause:** Local Firestore Emulator diagnostics (`firestore-debug.log`) revealed that `allow update` on `/organizations/{orgId}/documents/{documentId}` re-evaluated the full 34-key `isValidDocument()` validator plus all 6 `canUpdateOrgDocument()` action branches, exceeding Firestore's hard **1,000-expression evaluation limit** per request (`Unable to evaluate the expression as the maximum of 1000 expressions to evaluate has been reached`).
+- **Fix Implemented:**
+  - Replaced full-doc re-validation on `update` in `firestore.rules` with `isValidDocumentUpdateInvariants(incoming())` (validating mutable invariants while preserving immutable anchor checks in `isValidOrgDocumentUpdateBase`) and guarded each `canUpdateOrgDocument()` branch by `oldDoc.status`/`newDoc.status` short-circuiting.
+  - Verified with `npm run lint:rules`, `tests/firestore.rules.test.ts` (`13/13`), local Firestore Emulator (`29/29` transitions and adversarial denials), and deployed to Cloud Firestore database `ai-studio-a2cc949d-9e25-4f6c-b902-3f59b5d31985` via Firebase CLI (`firebase.json`, `.firebaserc`).
+
+## 9. Multi-Section `gemini-embedding-2` Batch Mismatch (`EMBEDDING_COUNT_MISMATCH`)
+
+- **Symptom:** Multi-section (`>= 2` chunks) `DOCX`, `XLSX`, and `Employee Handbook PDF` documents failed with `EMBEDDING_COUNT_MISMATCH`: `Expected 2 embeddings from gemini-embedding-2, received 1.`
+- **Root Cause:** Passing a raw `string[]` (`contents: batch`) to `@google/genai`'s `ai.models.embedContent` caused `gemini-embedding-2` to treat multiple strings as parts of a single `Content` item returning 1 aggregate vector.
+- **Fix Implemented:** Updated `server/services/embeddingService.ts` to map each chunk string to `{ role: 'user', parts: [{ text }] }` so `gemini-embedding-2` returns one 768-dimensional vector per chunk. Verified live with `[1, 2, 3]` chunks and end-to-end browser ingestion/recovery of `DOCX`, `XLSX`, and `Employee Handbook PDF`.
+
+## 10. Ask Z-Brain `/chunks` QAP Query Denial, Saved Answers QAP Query & Auth Redirect Fallback
+
+- **Symptom:** Live `POST /api/ask` queries failed against deployed rules with `403/422` on `QUERY .../chunks`; cross-department Saved Answers freshness checks and cross-department Admin connector imports violated Firestore QAP `list` filters; Windows diagnostic logging wrote to POSIX `/tmp`; popup-blocked environments prevented Google OAuth completion.
+- **Root Cause:** `qaService.ts` queried `/chunks` with only `indexGeneration` without `orgId` and `documentId` equality filters required by `/chunks` `allow list`; `savedInsightsService.ts` and `documentService.ts` used un-scoped queries; `firestoreRest.ts` hardcoded `/tmp`; `firebase.ts` had no `signInWithRedirect` fallback on `auth/popup-blocked`.
+- **Fix Implemented:**
+  - Added `orgId` + `documentId` filters to `/chunks` query in `server/services/qaService.ts` (plus regression assertion in `tests/phase6.qa_and_security.test.ts`).
+  - Scoped `savedInsightsService.ts` via `listPermittedDocuments`, added `sourceType: JSON_CONNECTOR` filter, padded 1-char titles, handled 404 in `getDocumentRecoveryStatus`, bounded chunk batch concurrency, and used `os.tmpdir()` in `server/firestoreRest.ts`.
+  - Added `signInWithRedirect` + `completeGoogleRedirectSignIn` fallback in `src/lib/firebase.ts` and `src/App.tsx`.
+  - Added `Archive` action on `FAILED` documents in `KnowledgeHubView.tsx`, clickable Source Viewer links in `OnboardingLibraryView.tsx`, and department fallback in `EscalationsView.tsx`.

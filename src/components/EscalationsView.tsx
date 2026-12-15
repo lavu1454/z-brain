@@ -56,7 +56,11 @@ export function EscalationsView({
 
   // Employee: new manual request form
   const [showNewForm, setShowNewForm] = useState(false);
-  const [newDeptId, setNewDeptId] = useState(currentMember.departmentId);
+  const [newDeptId, setNewDeptId] = useState(
+    activeDepts.find((d) => d.id === currentMember.departmentId)?.id ||
+      activeDepts[0]?.id ||
+      currentMember.departmentId
+  );
   const [newQuestion, setNewQuestion] = useState('');
   const [newContext, setNewContext] = useState('');
   const [creating, setCreating] = useState(false);

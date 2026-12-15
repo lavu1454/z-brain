@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { getServerConfig } from './config.ts';
 
 export class FirestoreRestError extends Error {
@@ -200,7 +202,10 @@ export function appendDevPermissionDiagnostic(line: string): void {
   if (process.env.NODE_ENV === 'production') return;
   try {
     const entry = `${new Date().toISOString()} ${line}\n`;
-    fs.appendFileSync('/tmp/zbrain-firestore-403.log', entry, { encoding: 'utf8', mode: 0o600 });
+    fs.appendFileSync(path.join(os.tmpdir(), 'zbrain-firestore-403.log'), entry, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
   } catch {
     // Non-fatal diagnostic sink
   }

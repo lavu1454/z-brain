@@ -1631,6 +1631,21 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                                   </button>
                                 )
                               )}
+
+                              {canManageThisDoc && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => {
+                                    setArchiveError(null);
+                                    setArchivingDoc(doc);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 border border-rose-200 rounded-lg hover:bg-rose-50"
+                                >
+                                  <Archive className="w-3.5 h-3.5" />
+                                  <span>Archive</span>
+                                </button>
+                              )}
                             </>
                           )}
 
