@@ -1,0 +1,1383 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 254
+        && request.auth.token.email_verified == true;
+    }
+
+    function verifiedEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    // Explicitly configured trusted first-administrator identity.
+    // Never falls back to "first user becomes admin".
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && verifiedEmail() == 'kee8165.001@gmail.com';
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Regex-free bounded identifier check used inside document blueprints and
+    // already-validated helpers so rule evaluations stay strictly below Firestore's
+    // hard cap of 10 regex matches() calls per request.
+    function isBoundedId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128;
+    }
+
+    function isValidRole(role) {
+      return role is string && (role == 'ADMIN' || role == 'OWNER' || role == 'EMPLOYEE');
+    }
+
+    function isValidEmailString(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 254
+        && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidOwnerDepartmentIds(listVal) {
+      return listVal is list
+        && listVal.size() <= 20
+        && (listVal.size() == 0 || isBoundedId(listVal[0]));
+    }
+
+    function isValidAllowedUserIds(listVal) {
+      return listVal is list
+        && listVal.size() <= 50
+        && (listVal.size() == 0 || isBoundedId(listVal[0]));
+    }
+
+    // Pillar 1: Master Gate — live org membership lookup with instant revocation
+    function memberPath(orgId, uid) {
+      return /databases/$(database)/documents/organizations/$(orgId)/members/$(uid);
+    }
+
+    function userDirPath(uid) {
+      return /databases/$(database)/documents/userDirectory/$(uid);
+    }
+
+    function docPath(orgId, documentId) {
+      return /databases/$(database)/documents/organizations/$(orgId)/documents/$(documentId);
+    }
+
+    function callerOrgId() {
+      return get(userDirPath(request.auth.uid)).data.orgId;
+    }
+
+    function callerMember(orgId) {
+      return get(memberPath(orgId, request.auth.uid)).data;
+    }
+
+    function isActiveMemberRecord(member, orgId) {
+      return member.active == true && member.orgId == orgId;
+    }
+
+    function hasActiveMemberDoc(orgId) {
+      return isVerifiedUser()
+        && isBoundedId(orgId)
+        && exists(memberPath(orgId, request.auth.uid))
+        && isActiveMemberRecord(callerMember(orgId), orgId);
+    }
+
+    function isActiveAdminRecord(member, orgId) {
+      return member.active == true
+        && member.orgId == orgId
+        && member.role == 'ADMIN';
+    }
+
+    function isActiveOrgAdmin(orgId) {
+      return isVerifiedUser()
+        && isBoundedId(orgId)
+        && exists(memberPath(orgId, request.auth.uid))
+        && isActiveAdminRecord(callerMember(orgId), orgId);
+    }
+
+    function isOwnerOfDepartmentRecord(member, orgId, deptId) {
+      return member.active == true
+        && member.orgId == orgId
+        && member.role == 'OWNER'
+        && deptId in member.ownerDepartmentIds;
+    }
+
+    function canReadByAudienceWithMember(member, docData) {
+      return docData.audience == 'ORG'
+        || (docData.audience == 'DEPARTMENT' && docData.ownerDepartmentId == member.departmentId)
+        || (docData.audience == 'RESTRICTED' && request.auth.uid in docData.allowedUserIds);
+    }
+
+    // QAP-safe department authority matcher for Firestore list queries:
+    // Expands owned department IDs into explicit scalar equalities so Firestore's
+    // static query analyzer reliably proves `where('ownerDepartmentId', '==', deptId)`
+    // without weakening department isolation.
+    function matchesOwnerDepartmentForList(ownerDepts, deptField) {
+      return (ownerDepts.size() > 0 && deptField == ownerDepts[0])
+        || (ownerDepts.size() > 1 && deptField == ownerDepts[1])
+        || (ownerDepts.size() > 2 && deptField == ownerDepts[2])
+        || (ownerDepts.size() > 3 && deptField == ownerDepts[3])
+        || (ownerDepts.size() > 4 && deptField == ownerDepts[4])
+        || (ownerDepts.size() > 5 && deptField == ownerDepts[5])
+        || (ownerDepts.size() > 6 && deptField == ownerDepts[6])
+        || (ownerDepts.size() > 7 && deptField == ownerDepts[7])
+        || (ownerDepts.size() > 8 && deptField == ownerDepts[8])
+        || (ownerDepts.size() > 9 && deptField == ownerDepts[9])
+        || (deptField in ownerDepts);
+    }
+
+    function canGetOrgDocument(orgId, docData) {
+      let member = callerMember(orgId);
+      return isActiveMemberRecord(member, orgId)
+        && docData.orgId == orgId
+        && (
+          // Any active member can read PUBLISHED docs matching audience
+          (docData.status == 'PUBLISHED' && canReadByAudienceWithMember(member, docData))
+          // Knowledge Owner can read all lifecycle states within their owned departments (respecting RESTRICTED)
+          || (
+            isOwnerOfDepartmentRecord(member, orgId, docData.ownerDepartmentId)
+            && (
+              docData.audience == 'ORG'
+              || docData.audience == 'DEPARTMENT'
+              || request.auth.uid in docData.allowedUserIds
+              || docData.createdBy == request.auth.uid
+            )
+          )
+          // Admin can read ORG-wide docs, non-restricted JSON_CONNECTOR imports, or docs they match by audience
+          || (
+            isActiveAdminRecord(member, orgId)
+            && (
+              docData.audience == 'ORG'
+              || (docData.sourceType == 'JSON_CONNECTOR' && (docData.audience == 'ORG' || docData.audience == 'DEPARTMENT'))
+              || canReadByAudienceWithMember(member, docData)
+            )
+          )
+        );
+    }
+
+    function canListOrgDocument(orgId, docData) {
+      let member = callerMember(orgId);
+      return isActiveMemberRecord(member, orgId)
+        && (
+          // Branch 1: Published RESTRICTED doc where caller is explicitly listed (single-filter ARRAY_CONTAINS; invariant guarantees status == PUBLISHED)
+          request.auth.uid in docData.publishedAllowedUserIds
+          // Branch 2: Active member listing PUBLISHED ORG or own-department documents
+          || (
+            docData.orgId == orgId
+            && docData.status == 'PUBLISHED'
+            && (
+              docData.audience == 'ORG'
+              || (docData.audience == 'DEPARTMENT' && docData.ownerDepartmentId == member.departmentId)
+            )
+          )
+          // Branch 3: Active Knowledge Owner listing non-restricted (or self-uploaded) docs in their owned departments
+          || (
+            docData.orgId == orgId
+            && member.role == 'OWNER'
+            && matchesOwnerDepartmentForList(member.ownerDepartmentIds, docData.ownerDepartmentId)
+            && (
+              docData.audience == 'ORG'
+              || docData.audience == 'DEPARTMENT'
+              || docData.createdBy == request.auth.uid
+            )
+          )
+          // Branch 4: Active Admin listing ORG-wide docs, non-restricted JSON_CONNECTOR imports, or own-department docs
+          || (
+            docData.orgId == orgId
+            && member.role == 'ADMIN'
+            && (
+              docData.audience == 'ORG'
+              || (docData.sourceType == 'JSON_CONNECTOR' && docData.audience == 'DEPARTMENT')
+              || (docData.audience == 'DEPARTMENT' && docData.ownerDepartmentId == member.departmentId)
+            )
+          )
+        );
+    }
+
+    function canCreateOrgDocument(orgId, docData) {
+      let member = callerMember(orgId);
+      return isOwnerOfDepartmentRecord(member, orgId, docData.ownerDepartmentId)
+        || (
+          isActiveAdminRecord(member, orgId)
+          && docData.sourceType == 'JSON_CONNECTOR'
+          && (docData.audience == 'ORG' || docData.audience == 'DEPARTMENT')
+        );
+    }
+
+    function isValidAtomicReplacementPublish(orgId, documentId, oldDoc) {
+      let prevBefore = get(docPath(orgId, oldDoc.supersedesId)).data;
+      let prevAfter = getAfter(docPath(orgId, oldDoc.supersedesId)).data;
+      return prevBefore.orgId == orgId
+        && prevBefore.ownerDepartmentId == oldDoc.ownerDepartmentId
+        && prevBefore.status == 'PUBLISHED'
+        && (prevBefore.policyKey == '' || prevBefore.policyKey == oldDoc.policyKey)
+        && (
+          (prevAfter.status == 'SUPERSEDED' && prevAfter.supersededById == documentId)
+          || (
+            prevAfter.status == 'PUBLISHED'
+            && prevAfter.supersededById == ''
+            && oldDoc.effectiveFrom.size() == 10
+          )
+        );
+    }
+
+    function isValidAtomicReplacementPredecessor(orgId, documentId, oldDoc, newDoc) {
+      let repAfter = getAfter(docPath(orgId, newDoc.supersededById)).data;
+      return repAfter.orgId == orgId
+        && repAfter.ownerDepartmentId == oldDoc.ownerDepartmentId
+        && repAfter.status == 'PUBLISHED'
+        && repAfter.supersedesId == documentId
+        && (oldDoc.policyKey == '' || repAfter.policyKey == oldDoc.policyKey);
+    }
+
+    // Shared document update base invariant (auth, path IDs, blueprint schema, immutable anchors, server timestamp).
+    function isValidOrgDocumentUpdateBase(orgId, documentId) {
+      return isVerifiedUser()
+        && isValidId(orgId)
+        && isValidId(documentId)
+        && isValidDocument(incoming(), orgId, documentId)
+        && existing().status != 'ARCHIVED'
+        && existing().status != 'SUPERSEDED'
+        && incoming().id == existing().id
+        && incoming().orgId == existing().orgId
+        && incoming().ownerDepartmentId == existing().ownerDepartmentId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(memberPath(orgId, request.auth.uid));
+    }
+
+    // Action 1: Processing / Recovery / Staging pipeline transitions
+    function canRunPipelineDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed) {
+      return (isOwner || isConnectorAdmin)
+        && (
+          ((oldDoc.status == 'UPLOADED' || oldDoc.status == 'FAILED') && newDoc.status == 'PROCESSING')
+          || (oldDoc.status == 'PROCESSING' && newDoc.status == 'PROCESSING' && newDoc.stagingIndexGeneration > oldDoc.stagingIndexGeneration)
+          || (oldDoc.status == 'PROCESSING' && (newDoc.status == 'PENDING_APPROVAL' || newDoc.status == 'FAILED'))
+          || (oldDoc.status == 'UPLOADED' && newDoc.status == 'FAILED')
+          || (oldDoc.status == 'FAILED' && newDoc.status == 'FAILED')
+        )
+        && newDoc.activeIndexGeneration == oldDoc.activeIndexGeneration
+        && newDoc.approvedBy == oldDoc.approvedBy
+        && (fileUnchanged || (newDoc.status == 'PROCESSING' && oldDoc.activeIndexGeneration == 0 && isOwner))
+        && changed.hasOnly([
+          'status', 'operationId', 'stagingIndexGeneration', 'chunkCount',
+          'embeddingModel', 'embeddingDimensions', 'sourceMetadata',
+          'errorCode', 'errorMessage', 'publishedAllowedUserIds',
+          'contentHash', 'fileName', 'sourceType', 'updatedAt'
+        ]);
+    }
+
+    // Action 2: Knowledge Owner Approve & Publish (with optional atomic predecessor supersession)
+    function canApprovePublishDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed) {
+      return isOwner
+        && oldDoc.status == 'PENDING_APPROVAL'
+        && newDoc.status == 'PUBLISHED'
+        && fileUnchanged
+        && oldDoc.chunkCount > 0
+        && oldDoc.stagingIndexGeneration > 0
+        && newDoc.activeIndexGeneration == oldDoc.stagingIndexGeneration
+        && newDoc.approvedBy == request.auth.uid
+        && newDoc.approvedAt == request.time
+        && (
+          oldDoc.supersedesId == ''
+          || (exists(docPath(orgId, oldDoc.supersedesId)) && isValidAtomicReplacementPublish(orgId, documentId, oldDoc))
+        )
+        && changed.hasOnly([
+          'status', 'activeIndexGeneration', 'approvedBy', 'approvedAt', 'publishedAllowedUserIds', 'updatedAt'
+        ]);
+    }
+
+    // Action 3: Atomic Supersession of Predecessor (ONLY alongside explicit replacement publish)
+    function canSupersedePredecessorDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed) {
+      return isOwner
+        && oldDoc.status == 'PUBLISHED'
+        && newDoc.status == 'SUPERSEDED'
+        && fileUnchanged
+        && newDoc.activeIndexGeneration == 0
+        && newDoc.publishedAllowedUserIds.size() == 0
+        && isBoundedId(newDoc.supersededById)
+        && existsAfter(docPath(orgId, newDoc.supersededById))
+        && isValidAtomicReplacementPredecessor(orgId, documentId, oldDoc, newDoc)
+        && changed.hasOnly([
+          'status', 'supersededById', 'activeIndexGeneration', 'publishedAllowedUserIds', 'updatedAt'
+        ]);
+    }
+
+    // Action 4: Knowledge Owner Reject Pending Document
+    function canRejectPendingDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed) {
+      return isOwner
+        && oldDoc.status == 'PENDING_APPROVAL'
+        && newDoc.status == 'REJECTED'
+        && fileUnchanged
+        && newDoc.rejectionReason.size() >= 3
+        && changed.hasOnly(['status', 'rejectionReason', 'updatedAt']);
+    }
+
+    // Action 5: Knowledge Owner Archive Document / Cancel Incomplete Upload
+    function canArchiveOrCancelDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed) {
+      return isOwner
+        && newDoc.status == 'ARCHIVED'
+        && fileUnchanged
+        && newDoc.activeIndexGeneration == 0
+        && newDoc.publishedAllowedUserIds.size() == 0
+        && (
+          changed.hasOnly(['status', 'activeIndexGeneration', 'publishedAllowedUserIds', 'updatedAt'])
+          || (
+            oldDoc.status in ['UPLOADED', 'PROCESSING', 'FAILED']
+            && changed.hasOnly([
+              'status', 'activeIndexGeneration', 'publishedAllowedUserIds',
+              'errorCode', 'errorMessage', 'updatedAt'
+            ])
+          )
+        );
+    }
+
+    // Action 6: Authorised Metadata Edit (Owner of dept, or Admin for own JSON_CONNECTOR doc only)
+    function canEditMetadataDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed) {
+      return (
+          isOwner
+          || (
+            isConnectorAdmin
+            && newDoc.audience == oldDoc.audience
+            && newDoc.allowedUserIds == oldDoc.allowedUserIds
+            && newDoc.publishedAllowedUserIds == oldDoc.publishedAllowedUserIds
+          )
+        )
+        && newDoc.status == oldDoc.status
+        && fileUnchanged
+        && (
+          oldDoc.status != 'PUBLISHED'
+          || (
+            newDoc.version == oldDoc.version
+            && newDoc.supersedesId == oldDoc.supersedesId
+            && newDoc.effectiveFrom == oldDoc.effectiveFrom
+          )
+        )
+        && changed.hasOnly([
+          'title', 'category', 'responsibleOwnerId', 'audience', 'allowedUserIds',
+          'publishedAllowedUserIds', 'policyKey', 'version', 'effectiveFrom',
+          'effectiveTo', 'supersedesId', 'updatedAt'
+        ]);
+    }
+
+    // Single-lookup, single-diff dispatcher for all document update transitions
+    function canUpdateOrgDocument(orgId, documentId) {
+      let oldDoc = resource.data;
+      let newDoc = request.resource.data;
+      let member = callerMember(orgId);
+      let isOwner = isOwnerOfDepartmentRecord(member, orgId, oldDoc.ownerDepartmentId);
+      let isConnectorAdmin = isActiveAdminRecord(member, orgId)
+        && oldDoc.sourceType == 'JSON_CONNECTOR'
+        && oldDoc.createdBy == request.auth.uid;
+      let fileUnchanged = newDoc.sourceType == oldDoc.sourceType
+        && newDoc.fileName == oldDoc.fileName
+        && newDoc.contentHash == oldDoc.contentHash;
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+
+      return isActiveMemberRecord(member, orgId)
+        && (
+          canRunPipelineDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed)
+          || canApprovePublishDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed)
+          || canSupersedePredecessorDocumentUpdate(orgId, documentId, oldDoc, newDoc, isOwner, fileUnchanged, changed)
+          || canRejectPendingDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed)
+          || canArchiveOrCancelDocumentUpdate(oldDoc, newDoc, isOwner, fileUnchanged, changed)
+          || canEditMetadataDocumentUpdate(oldDoc, newDoc, isOwner, isConnectorAdmin, fileUnchanged, changed)
+        );
+    }
+
+    function canReadParentDocumentChunks(orgId, documentId) {
+      let member = callerMember(orgId);
+      let parentDoc = get(docPath(orgId, documentId)).data;
+      return isActiveMemberRecord(member, orgId)
+        && parentDoc.orgId == orgId
+        && (
+          (parentDoc.status == 'PUBLISHED' && canReadByAudienceWithMember(member, parentDoc))
+          || (
+            isOwnerOfDepartmentRecord(member, orgId, parentDoc.ownerDepartmentId)
+            && (
+              parentDoc.audience == 'ORG'
+              || parentDoc.audience == 'DEPARTMENT'
+              || request.auth.uid in parentDoc.allowedUserIds
+              || parentDoc.createdBy == request.auth.uid
+            )
+          )
+          || (
+            isActiveAdminRecord(member, orgId)
+            && parentDoc.sourceType == 'JSON_CONNECTOR'
+            && (parentDoc.audience == 'ORG' || parentDoc.audience == 'DEPARTMENT')
+          )
+        );
+    }
+
+    function canCreateParentDocumentChunk(orgId, documentId) {
+      let member = callerMember(orgId);
+      let parentDoc = get(docPath(orgId, documentId)).data;
+      return isActiveMemberRecord(member, orgId)
+        && parentDoc.orgId == orgId
+        && (parentDoc.status == 'UPLOADED' || parentDoc.status == 'PROCESSING')
+        && (
+          isOwnerOfDepartmentRecord(member, orgId, parentDoc.ownerDepartmentId)
+          || (
+            isActiveAdminRecord(member, orgId)
+            && parentDoc.sourceType == 'JSON_CONNECTOR'
+            && parentDoc.createdBy == request.auth.uid
+          )
+        );
+    }
+
+    // =========================================================================
+    // Pillar 2: Standalone Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidOrganization(data, orgId) {
+      return data.keys().hasAll(['id', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && isBoundedId(data.id)
+        && data.id == orgId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.active is bool
+        && isBoundedId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data, orgId, departmentId) {
+      return data.keys().hasAll(['id', 'orgId', 'name', 'description', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'orgId', 'name', 'description', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && isBoundedId(data.id)
+        && data.id == departmentId
+        && isBoundedId(data.orgId)
+        && data.orgId == orgId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.description is string && data.description.size() <= 300
+        && data.active is bool
+        && isBoundedId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, orgId, uid) {
+      return data.keys().hasAll([
+          'uid', 'orgId', 'verifiedEmail', 'displayName', 'role',
+          'departmentId', 'ownerDepartmentIds', 'active', 'invitationId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'orgId', 'verifiedEmail', 'displayName', 'role',
+          'departmentId', 'ownerDepartmentIds', 'active', 'invitationId',
+          'createdAt', 'updatedAt'
+        ])
+        && isBoundedId(data.uid)
+        && data.uid == uid
+        && isBoundedId(data.orgId)
+        && data.orgId == orgId
+        && isValidEmailString(data.verifiedEmail)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidRole(data.role)
+        && isBoundedId(data.departmentId)
+        && isValidOwnerDepartmentIds(data.ownerDepartmentIds)
+        && (data.role == 'OWNER' || data.ownerDepartmentIds.size() == 0)
+        && data.active is bool
+        && data.invitationId is string && data.invitationId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvitation(data, invitationId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'orgName', 'emailLower', 'role',
+          'departmentId', 'ownerDepartmentIds', 'status', 'invitedBy',
+          'acceptedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'orgName', 'emailLower', 'role',
+          'departmentId', 'ownerDepartmentIds', 'status', 'invitedBy',
+          'acceptedByUid', 'acceptedAt', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedId(data.id)
+        && data.id == invitationId
+        && isValidId(data.orgId)
+        && data.orgName is string && data.orgName.size() >= 2 && data.orgName.size() <= 120
+        && isValidEmailString(data.emailLower)
+        && isValidRole(data.role)
+        && isBoundedId(data.departmentId)
+        && isValidOwnerDepartmentIds(data.ownerDepartmentIds)
+        && (data.role == 'OWNER' || data.ownerDepartmentIds.size() == 0)
+        && data.status is string && (data.status == 'PENDING' || data.status == 'ACCEPTED' || data.status == 'REVOKED')
+        && isBoundedId(data.invitedBy)
+        && data.acceptedByUid is string && data.acceptedByUid.size() <= 128
+        && (!('acceptedAt' in data) || data.acceptedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserDirectory(data, uid) {
+      return data.keys().hasAll(['uid', 'orgId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'orgId', 'createdAt', 'updatedAt'])
+        && isBoundedId(data.uid)
+        && data.uid == uid
+        && isValidId(data.orgId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, orgId, logId) {
+      return data.keys().hasAll(['id', 'orgId', 'actorId', 'action', 'targetId', 'outcome', 'summary', 'timestamp'])
+        && data.keys().hasOnly(['id', 'orgId', 'actorId', 'action', 'targetId', 'outcome', 'summary', 'timestamp'])
+        && isBoundedId(data.id)
+        && data.id == logId
+        && isBoundedId(data.orgId)
+        && data.orgId == orgId
+        && isBoundedId(data.actorId)
+        && data.actorId == request.auth.uid
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+        && data.outcome is string && (data.outcome == 'SUCCESS' || data.outcome == 'DENIED' || data.outcome == 'FAILURE')
+        && data.summary is string && data.summary.size() <= 240
+        && data.timestamp is timestamp;
+    }
+
+    // Lean, regex-free document blueprint: enforces strict key allowlist, types, bounds,
+    // and publishedAllowedUserIds mirror invariant while keeping expression cost low.
+    function isValidDocument(data, orgId, documentId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'title', 'category', 'sourceType', 'fileName',
+          'ownerDepartmentId', 'responsibleOwnerId', 'audience', 'allowedUserIds',
+          'publishedAllowedUserIds', 'policyKey', 'version', 'effectiveFrom', 'effectiveTo',
+          'supersedesId', 'supersededById', 'status', 'contentHash',
+          'operationId', 'activeIndexGeneration', 'stagingIndexGeneration',
+          'chunkCount', 'embeddingModel', 'embeddingDimensions', 'sourceMetadata',
+          'errorCode', 'errorMessage', 'rejectionReason',
+          'createdBy', 'approvedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'title', 'category', 'sourceType', 'fileName',
+          'ownerDepartmentId', 'responsibleOwnerId', 'audience', 'allowedUserIds',
+          'publishedAllowedUserIds', 'policyKey', 'version', 'effectiveFrom', 'effectiveTo',
+          'supersedesId', 'supersededById', 'status', 'contentHash',
+          'operationId', 'activeIndexGeneration', 'stagingIndexGeneration',
+          'chunkCount', 'embeddingModel', 'embeddingDimensions', 'sourceMetadata',
+          'errorCode', 'errorMessage', 'rejectionReason',
+          'createdBy', 'approvedBy', 'approvedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == documentId
+        && data.orgId is string && data.orgId == orgId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.category in ['POLICY', 'GUIDE', 'TRAINING', 'ANNOUNCEMENT', 'FINANCIAL', 'SYSTEM_RECORD', 'APPROVED_QA']
+        && data.sourceType in ['PDF', 'DOCX', 'XLSX', 'EML', 'TXT', 'JSON_CONNECTOR', 'APPROVED_QA']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && isBoundedId(data.ownerDepartmentId)
+        && data.responsibleOwnerId is string && data.responsibleOwnerId.size() <= 128
+        && data.audience in ['ORG', 'DEPARTMENT', 'RESTRICTED']
+        && isValidAllowedUserIds(data.allowedUserIds)
+        && isValidAllowedUserIds(data.publishedAllowedUserIds)
+        && (data.audience == 'RESTRICTED' || data.allowedUserIds.size() == 0)
+        && (
+          (data.status == 'PUBLISHED' && data.audience == 'RESTRICTED' && data.publishedAllowedUserIds == data.allowedUserIds)
+          || (data.publishedAllowedUserIds.size() == 0 && (data.status != 'PUBLISHED' || data.audience != 'RESTRICTED'))
+        )
+        && data.policyKey is string && data.policyKey.size() <= 80
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 40
+        && data.effectiveFrom is string && data.effectiveFrom.size() == 10
+        && data.effectiveTo is string && (data.effectiveTo.size() == 0 || data.effectiveTo.size() == 10)
+        && data.supersedesId is string && data.supersedesId.size() <= 128
+        && data.supersededById is string && data.supersededById.size() <= 128
+        && data.status in ['UPLOADED', 'PROCESSING', 'PENDING_APPROVAL', 'PUBLISHED', 'FAILED', 'REJECTED', 'SUPERSEDED', 'ARCHIVED']
+        && data.contentHash is string && data.contentHash.size() == 64
+        && isBoundedId(data.operationId)
+        && data.activeIndexGeneration is int && data.activeIndexGeneration >= 0 && data.activeIndexGeneration <= 1000
+        && data.stagingIndexGeneration is int && data.stagingIndexGeneration >= 0 && data.stagingIndexGeneration <= 1000
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 100
+        && data.embeddingModel is string && data.embeddingModel.size() <= 80
+        && data.embeddingDimensions is int && (data.embeddingDimensions == 0 || data.embeddingDimensions == 768)
+        && data.sourceMetadata is map && data.sourceMetadata.size() <= 20
+        && data.errorCode is string && data.errorCode.size() <= 80
+        && data.errorMessage is string && data.errorMessage.size() <= 400
+        && data.rejectionReason is string && data.rejectionReason.size() <= 400
+        && isBoundedId(data.createdBy)
+        && data.approvedBy is string && data.approvedBy.size() <= 128
+        && (!('approvedAt' in data) || data.approvedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChunk(data, orgId, documentId, chunkId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'documentId', 'indexGeneration', 'chunkIndex',
+          'text', 'locator', 'structuredRows', 'embedding',
+          'embeddingModel', 'embeddingDimensions', 'ready', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'documentId', 'indexGeneration', 'chunkIndex',
+          'text', 'locator', 'structuredRows', 'embedding',
+          'embeddingModel', 'embeddingDimensions', 'ready', 'createdAt'
+        ])
+        && isBoundedId(data.id) && data.id == chunkId
+        && isBoundedId(data.orgId) && data.orgId == orgId
+        && isBoundedId(data.documentId) && data.documentId == documentId
+        && data.indexGeneration is int && data.indexGeneration >= 1 && data.indexGeneration <= 1000
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 100
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 8000
+        && data.locator is map && data.locator.size() >= 1 && data.locator.size() <= 20
+        && data.structuredRows is list && data.structuredRows.size() <= 50
+        && (data.structuredRows.size() == 0 || data.structuredRows[0] is map)
+        && data.embedding is list && (data.embedding.size() == 0 || data.embedding.size() == 768)
+        && (data.embedding.size() == 0 || data.embedding[0] is number)
+        && data.embeddingModel is string && data.embeddingModel.size() <= 80
+        && data.embeddingDimensions is int && (data.embeddingDimensions == 0 || data.embeddingDimensions == 768)
+        && data.ready is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidConnector(data, orgId, connectorId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'name', 'sourceKind', 'departmentId', 'audience',
+          'active', 'lastSyncAt', 'lastSyncStatus', 'lastSyncRecordCount',
+          'lastSyncDocumentId', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'name', 'sourceKind', 'departmentId', 'audience',
+          'active', 'lastSyncAt', 'lastSyncStatus', 'lastSyncRecordCount',
+          'lastSyncDocumentId', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedId(data.id) && data.id == connectorId
+        && isBoundedId(data.orgId) && data.orgId == orgId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.sourceKind is string && (data.sourceKind == 'SYNTHETIC_FIXTURE' || data.sourceKind == 'ALLOWLISTED_HTTPS')
+        && isBoundedId(data.departmentId)
+        && data.audience is string && (data.audience == 'ORG' || data.audience == 'DEPARTMENT')
+        && data.active is bool
+        && data.lastSyncAt is string && data.lastSyncAt.size() <= 40
+        && data.lastSyncStatus is string && (data.lastSyncStatus == 'SUCCESS' || data.lastSyncStatus == 'FAILED' || data.lastSyncStatus == 'NEVER')
+        && data.lastSyncRecordCount is int && data.lastSyncRecordCount >= 0 && data.lastSyncRecordCount <= 500
+        && (data.lastSyncDocumentId == '' || isBoundedId(data.lastSyncDocumentId))
+        && isBoundedId(data.updatedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQaLog(data, orgId, logId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'uid', 'departmentId', 'questionSummary',
+          'answerStatus', 'citedDocumentIds', 'citedDepartmentIds',
+          'escalationId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'uid', 'departmentId', 'questionSummary',
+          'answerStatus', 'citedDocumentIds', 'citedDepartmentIds',
+          'escalationId', 'createdAt'
+        ])
+        && isBoundedId(data.id) && data.id == logId
+        && isBoundedId(data.orgId) && data.orgId == orgId
+        && isBoundedId(data.uid)
+        && isBoundedId(data.departmentId)
+        && data.questionSummary is string && data.questionSummary.size() >= 1 && data.questionSummary.size() <= 200
+        && data.answerStatus in ['ANSWERED', 'INSUFFICIENT_EVIDENCE', 'ESCALATED']
+        && data.citedDocumentIds is list && data.citedDocumentIds.size() <= 10
+        && data.citedDepartmentIds is list && data.citedDepartmentIds.size() <= 10
+        && data.escalationId is string && data.escalationId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidEscalation(data, orgId, escalationId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'requesterUid', 'requesterName', 'requesterDepartmentId',
+          'targetDepartmentId', 'assignedOwnerUid', 'status', 'question', 'contextNotes',
+          'clarificationPrompt', 'clarificationReply', 'resolutionAnswer', 'rejectionReason',
+          'citedDocumentIds', 'publishedDocId', 'qaLogId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'requesterUid', 'requesterName', 'requesterDepartmentId',
+          'targetDepartmentId', 'assignedOwnerUid', 'status', 'question', 'contextNotes',
+          'clarificationPrompt', 'clarificationReply', 'resolutionAnswer', 'rejectionReason',
+          'citedDocumentIds', 'publishedDocId', 'qaLogId', 'createdAt', 'updatedAt', 'resolvedAt'
+        ])
+        && isBoundedId(data.id) && data.id == escalationId
+        && isBoundedId(data.orgId) && data.orgId == orgId
+        && isBoundedId(data.requesterUid)
+        && data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120
+        && isBoundedId(data.requesterDepartmentId)
+        && isBoundedId(data.targetDepartmentId)
+        && data.assignedOwnerUid is string && data.assignedOwnerUid.size() <= 128
+        && data.status in ['OPEN', 'IN_REVIEW', 'NEEDS_CLARIFICATION', 'RESOLVED', 'REJECTED']
+        && data.question is string && data.question.size() >= 3 && data.question.size() <= 1000
+        && data.contextNotes is string && data.contextNotes.size() <= 1000
+        && data.clarificationPrompt is string && data.clarificationPrompt.size() <= 800
+        && data.clarificationReply is string && data.clarificationReply.size() <= 1200
+        && data.resolutionAnswer is string && data.resolutionAnswer.size() <= 4000
+        && data.rejectionReason is string && data.rejectionReason.size() <= 400
+        && data.citedDocumentIds is list && data.citedDocumentIds.size() <= 10
+        && data.publishedDocId is string && data.publishedDocId.size() <= 128
+        && data.qaLogId is string && data.qaLogId.size() <= 128
+        && (!('resolvedAt' in data) || data.resolvedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function canUpdateOrgEscalation(orgId) {
+      let oldEsc = resource.data;
+      let newEsc = request.resource.data;
+      let member = callerMember(orgId);
+      let isRequester = oldEsc.requesterUid == request.auth.uid;
+      let isDeptOwner = isOwnerOfDepartmentRecord(member, orgId, oldEsc.targetDepartmentId);
+      let isAdmin = isActiveAdminRecord(member, orgId);
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+
+      return isActiveMemberRecord(member, orgId)
+        && oldEsc.status in ['OPEN', 'IN_REVIEW', 'NEEDS_CLARIFICATION']
+        && (
+          // 1. Original requester replies to a clarification request
+          (
+            isRequester
+            && oldEsc.status == 'NEEDS_CLARIFICATION'
+            && newEsc.status == 'IN_REVIEW'
+            && newEsc.clarificationReply.size() >= 2
+            && changed.hasOnly(['clarificationReply', 'status', 'updatedAt'])
+          )
+          // 2. Org Admin routes an active escalation to another department or active owner
+          || (
+            isAdmin
+            && newEsc.status == oldEsc.status
+            && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(newEsc.targetDepartmentId))
+            && changed.hasOnly(['targetDepartmentId', 'assignedOwnerUid', 'updatedAt'])
+          )
+          // 3. Assigned Department Knowledge Owner claims, asks clarification, resolves, or rejects
+          || (
+            isDeptOwner
+            && (
+              (
+                newEsc.status == 'IN_REVIEW'
+                && newEsc.assignedOwnerUid == request.auth.uid
+                && changed.hasOnly(['status', 'assignedOwnerUid', 'updatedAt'])
+              )
+              || (
+                newEsc.status == 'NEEDS_CLARIFICATION'
+                && newEsc.assignedOwnerUid == request.auth.uid
+                && newEsc.clarificationPrompt.size() >= 3
+                && changed.hasOnly(['status', 'assignedOwnerUid', 'clarificationPrompt', 'updatedAt'])
+              )
+              || (
+                newEsc.status == 'RESOLVED'
+                && newEsc.assignedOwnerUid == request.auth.uid
+                && newEsc.resolutionAnswer.size() >= 3
+                && newEsc.resolvedAt == request.time
+                && (
+                  newEsc.publishedDocId == ''
+                  || exists(docPath(orgId, newEsc.publishedDocId))
+                )
+                && changed.hasOnly([
+                  'status', 'assignedOwnerUid', 'resolutionAnswer',
+                  'citedDocumentIds', 'publishedDocId', 'resolvedAt', 'updatedAt'
+                ])
+              )
+              || (
+                newEsc.status == 'REJECTED'
+                && newEsc.assignedOwnerUid == request.auth.uid
+                && newEsc.rejectionReason.size() >= 3
+                && changed.hasOnly(['status', 'assignedOwnerUid', 'rejectionReason', 'updatedAt'])
+              )
+            )
+          )
+        );
+    }
+
+    function isValidSavedAnswer(data, orgId, savedId) {
+      return data.keys().hasAll([
+          'id', 'orgId', 'uid', 'title', 'question', 'answerText',
+          'citations', 'citedDocumentIds', 'qaLogId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'orgId', 'uid', 'title', 'question', 'answerText',
+          'citations', 'citedDocumentIds', 'qaLogId', 'createdAt', 'updatedAt'
+        ])
+        && isBoundedId(data.id) && data.id == savedId
+        && isBoundedId(data.orgId) && data.orgId == orgId
+        && isBoundedId(data.uid)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.question is string && data.question.size() >= 3 && data.question.size() <= 1000
+        && data.answerText is string && data.answerText.size() >= 1 && data.answerText.size() <= 6000
+        && data.citations is list && data.citations.size() <= 10
+        && (data.citations.size() == 0 || data.citations[0] is map)
+        && data.citedDocumentIds is list && data.citedDocumentIds.size() <= 10
+        && data.qaLogId is string && data.qaLogId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. User Directory (Private UID -> orgId lookup, no list)
+    match /userDirectory/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && request.auth.uid == uid
+        && isValidUserDirectory(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(incoming().orgId, uid))
+        && getAfter(memberPath(incoming().orgId, uid)).data.active == true
+        && getAfter(memberPath(incoming().orgId, uid)).data.orgId == incoming().orgId;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // 2. Invitations (Email-bound & org-admin-scoped via request-constant callerOrgId)
+    match /invitations/{invitationId} {
+      allow get: if isVerifiedUser()
+        && isValidId(invitationId)
+        && (
+          existing().emailLower == verifiedEmail()
+          || (
+            exists(userDirPath(request.auth.uid))
+            && existing().orgId == callerOrgId()
+            && isActiveOrgAdmin(callerOrgId())
+          )
+        );
+
+      allow list: if isVerifiedUser()
+        && (
+          resource.data.emailLower == verifiedEmail()
+          || (
+            exists(userDirPath(request.auth.uid))
+            && isActiveOrgAdmin(callerOrgId())
+            && resource.data.orgId == callerOrgId()
+          )
+        );
+
+      allow create: if isVerifiedUser()
+        && isValidId(invitationId)
+        && isValidInvitation(incoming(), invitationId)
+        && incoming().status == 'PENDING'
+        && incoming().invitedBy == request.auth.uid
+        && incoming().acceptedByUid == ''
+        && !('acceptedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveOrgAdmin(incoming().orgId)
+        && exists(/databases/$(database)/documents/organizations/$(incoming().orgId)/departments/$(incoming().departmentId));
+
+      allow update: if isVerifiedUser()
+        && isValidId(invitationId)
+        && isValidInvitation(incoming(), invitationId)
+        && incoming().id == existing().id
+        && incoming().orgId == existing().orgId
+        && incoming().orgName == existing().orgName
+        && incoming().emailLower == existing().emailLower
+        && incoming().role == existing().role
+        && incoming().departmentId == existing().departmentId
+        && incoming().ownerDepartmentIds == existing().ownerDepartmentIds
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status == 'PENDING'
+        && (
+          (
+            isActiveOrgAdmin(existing().orgId)
+            && incoming().status == 'REVOKED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          ||
+          (
+            existing().emailLower == verifiedEmail()
+            && incoming().status == 'ACCEPTED'
+            && incoming().acceptedByUid == request.auth.uid
+            && incoming().acceptedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'acceptedAt', 'updatedAt'])
+            && existsAfter(memberPath(existing().orgId, request.auth.uid))
+            && getAfter(memberPath(existing().orgId, request.auth.uid)).data.invitationId == invitationId
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // 3. Organisations
+    match /organizations/{orgId} {
+      allow get: if isVerifiedUser()
+        && isValidId(orgId)
+        && (hasActiveMemberDoc(orgId) || isBootstrapAdmin());
+
+      allow list: if false;
+
+      allow create: if isBootstrapAdmin()
+        && isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && incoming().active == true
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberPath(orgId, request.auth.uid))
+        && getAfter(memberPath(orgId, request.auth.uid)).data.role == 'ADMIN';
+
+      allow update: if isVerifiedUser()
+        && isValidId(orgId)
+        && isValidOrganization(incoming(), orgId)
+        && isActiveOrgAdmin(orgId)
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if false;
+
+      // 3a. Departments
+      match /departments/{departmentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(departmentId)
+          && (
+            hasActiveMemberDoc(orgId)
+            || (isBootstrapAdmin() && departmentId == 'dept_general')
+          )
+          && (resource == null || existing().orgId == orgId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && hasActiveMemberDoc(orgId)
+          && resource.data.orgId == orgId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(departmentId)
+          && isValidDepartment(incoming(), orgId, departmentId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isActiveOrgAdmin(orgId)
+            || (
+              isBootstrapAdmin()
+              && existsAfter(memberPath(orgId, request.auth.uid))
+              && getAfter(memberPath(orgId, request.auth.uid)).data.role == 'ADMIN'
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(departmentId)
+          && isValidDepartment(incoming(), orgId, departmentId)
+          && isActiveOrgAdmin(orgId)
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'active', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      // 3b. Members (PII-isolated; zero self-escalation)
+      match /members/{uid} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(uid)
+          && (
+            request.auth.uid == uid
+            || isActiveOrgAdmin(orgId)
+          )
+          && (resource == null || existing().orgId == orgId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && isActiveOrgAdmin(orgId)
+          && resource.data.orgId == orgId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(uid)
+          && isValidMember(incoming(), orgId, uid)
+          && incoming().uid == request.auth.uid
+          && incoming().verifiedEmail == verifiedEmail()
+          && incoming().active == true
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isBootstrapAdmin()
+              && incoming().role == 'ADMIN'
+              && incoming().ownerDepartmentIds.size() == 0
+              && incoming().invitationId == ''
+              && existsAfter(/databases/$(database)/documents/organizations/$(orgId))
+              && existsAfter(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().departmentId))
+            )
+            ||
+            (
+              isValidId(incoming().invitationId)
+              && exists(/databases/$(database)/documents/invitations/$(incoming().invitationId))
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.status == 'PENDING'
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.orgId == orgId
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.emailLower == verifiedEmail()
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.role == incoming().role
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.departmentId == incoming().departmentId
+              && get(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.ownerDepartmentIds == incoming().ownerDepartmentIds
+              && getAfter(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.status == 'ACCEPTED'
+              && getAfter(/databases/$(database)/documents/invitations/$(incoming().invitationId)).data.acceptedByUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(uid)
+          && isValidMember(incoming(), orgId, uid)
+          && isActiveOrgAdmin(orgId)
+          && incoming().uid == existing().uid
+          && incoming().orgId == existing().orgId
+          && incoming().verifiedEmail == existing().verifiedEmail
+          && incoming().invitationId == existing().invitationId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (uid != request.auth.uid || (incoming().active == true && incoming().role == 'ADMIN'))
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().departmentId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'role', 'departmentId', 'ownerDepartmentIds', 'active', 'displayName', 'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+
+      // 3c. Audit Logs (Append-only, immutable, admin-readable)
+      match /auditLogs/{logId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(logId)
+          && isActiveOrgAdmin(orgId)
+          && (resource == null || existing().orgId == orgId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && isActiveOrgAdmin(orgId)
+          && resource.data.orgId == orgId;
+
+        allow create: if isVerifiedUser()
+          && isBoundedId(orgId)
+          && isValidId(logId)
+          && isValidAuditLog(incoming(), orgId, logId)
+          && incoming().timestamp == request.time
+          && (
+            hasActiveMemberDoc(orgId)
+            || existsAfter(memberPath(orgId, request.auth.uid))
+          );
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // 3d. Knowledge Documents (Phase 2 — Frozen 3-Role Contract, Lean Validation & Single-Diff Update)
+      match /documents/{documentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(documentId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && (
+            (resource == null && isActiveMemberRecord(callerMember(orgId), orgId))
+            || (resource != null && canGetOrgDocument(orgId, existing()))
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && canListOrgDocument(orgId, resource.data);
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(documentId)
+          && isValidDocument(incoming(), orgId, documentId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().status == 'UPLOADED'
+          && incoming().publishedAllowedUserIds.size() == 0
+          && incoming().activeIndexGeneration == 0
+          && incoming().stagingIndexGeneration == 0
+          && incoming().chunkCount == 0
+          && incoming().approvedBy == ''
+          && incoming().supersededById == ''
+          && incoming().rejectionReason == ''
+          && !('approvedAt' in incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(memberPath(orgId, request.auth.uid))
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().ownerDepartmentId))
+          && canCreateOrgDocument(orgId, incoming());
+
+        // Consolidated single allow update: validates path IDs & document schema ONCE per write
+        // and evaluates callerMember() + diff() ONCE via canUpdateOrgDocument().
+        allow update: if isValidOrgDocumentUpdateBase(orgId, documentId)
+          && canUpdateOrgDocument(orgId, documentId);
+
+        allow delete: if false;
+
+        // 3d-i. Document Chunks (Immutable per generation; gated by Parent Document Master Gate)
+        match /chunks/{chunkId} {
+          allow get: if isVerifiedUser()
+            && isBoundedId(orgId)
+            && isBoundedId(documentId)
+            && isValidId(chunkId)
+            && exists(memberPath(orgId, request.auth.uid))
+            && exists(docPath(orgId, documentId))
+            && (resource == null || (existing().orgId == orgId && existing().documentId == documentId))
+            && canReadParentDocumentChunks(orgId, documentId);
+
+          allow list: if isVerifiedUser()
+            && isBoundedId(orgId)
+            && isBoundedId(documentId)
+            && exists(memberPath(orgId, request.auth.uid))
+            && exists(docPath(orgId, documentId))
+            && resource.data.orgId == orgId
+            && resource.data.documentId == documentId
+            && canReadParentDocumentChunks(orgId, documentId);
+
+          allow create: if isVerifiedUser()
+            && isBoundedId(orgId)
+            && isBoundedId(documentId)
+            && isValidId(chunkId)
+            && isValidChunk(incoming(), orgId, documentId, chunkId)
+            && incoming().createdAt == request.time
+            && exists(memberPath(orgId, request.auth.uid))
+            && exists(docPath(orgId, documentId))
+            && canCreateParentDocumentChunk(orgId, documentId);
+
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+
+      // 3e. System Connectors (Admin-managed read-only connector configurations & sync status)
+      match /connectors/{connectorId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(connectorId)
+          && isActiveOrgAdmin(orgId)
+          && (resource == null || existing().orgId == orgId);
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && isActiveOrgAdmin(orgId)
+          && resource.data.orgId == orgId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(connectorId)
+          && isValidConnector(incoming(), orgId, connectorId)
+          && isActiveOrgAdmin(orgId)
+          && incoming().updatedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().departmentId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(connectorId)
+          && isValidConnector(incoming(), orgId, connectorId)
+          && isActiveOrgAdmin(orgId)
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedBy == request.auth.uid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().departmentId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'departmentId', 'audience', 'active',
+            'lastSyncAt', 'lastSyncStatus', 'lastSyncRecordCount',
+            'lastSyncDocumentId', 'updatedBy', 'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+
+      // 3f. Q&A Interaction Logs (Phase 3 & Phase 5 Scoped Insights — no confidential chunk text)
+      match /qaLogs/{logId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(logId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && isActiveMemberRecord(callerMember(orgId), orgId)
+          && (
+            resource == null
+            || (
+              existing().orgId == orgId
+              && (
+                existing().uid == request.auth.uid
+                || isActiveAdminRecord(callerMember(orgId), orgId)
+                || isOwnerOfDepartmentRecord(callerMember(orgId), orgId, existing().departmentId)
+              )
+            )
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && isActiveMemberRecord(callerMember(orgId), orgId)
+          && resource.data.orgId == orgId
+          && (
+            resource.data.uid == request.auth.uid
+            || isActiveAdminRecord(callerMember(orgId), orgId)
+            || (
+              callerMember(orgId).role == 'OWNER'
+              && matchesOwnerDepartmentForList(callerMember(orgId).ownerDepartmentIds, resource.data.departmentId)
+            )
+          );
+
+        allow create: if isVerifiedUser()
+          && isBoundedId(orgId)
+          && isValidId(logId)
+          && isValidQaLog(incoming(), orgId, logId)
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && hasActiveMemberDoc(orgId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // 3g. Escalation Tickets (Phase 4 — requester, routing admin, and department owner authority)
+      match /escalations/{escalationId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(escalationId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && isActiveMemberRecord(callerMember(orgId), orgId)
+          && (
+            resource == null
+            || (
+              existing().orgId == orgId
+              && (
+                existing().requesterUid == request.auth.uid
+                || isActiveAdminRecord(callerMember(orgId), orgId)
+                || isOwnerOfDepartmentRecord(callerMember(orgId), orgId, existing().targetDepartmentId)
+              )
+            )
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && exists(memberPath(orgId, request.auth.uid))
+          && isActiveMemberRecord(callerMember(orgId), orgId)
+          && resource.data.orgId == orgId
+          && (
+            resource.data.requesterUid == request.auth.uid
+            || isActiveAdminRecord(callerMember(orgId), orgId)
+            || (
+              callerMember(orgId).role == 'OWNER'
+              && matchesOwnerDepartmentForList(callerMember(orgId).ownerDepartmentIds, resource.data.targetDepartmentId)
+            )
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(escalationId)
+          && isValidEscalation(incoming(), orgId, escalationId)
+          && incoming().requesterUid == request.auth.uid
+          && incoming().status == 'OPEN'
+          && incoming().assignedOwnerUid == ''
+          && incoming().clarificationPrompt == ''
+          && incoming().clarificationReply == ''
+          && incoming().resolutionAnswer == ''
+          && incoming().rejectionReason == ''
+          && incoming().publishedDocId == ''
+          && !('resolvedAt' in incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasActiveMemberDoc(orgId)
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/departments/$(incoming().targetDepartmentId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(escalationId)
+          && isValidEscalation(incoming(), orgId, escalationId)
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().requesterUid == existing().requesterUid
+          && incoming().requesterName == existing().requesterName
+          && incoming().requesterDepartmentId == existing().requesterDepartmentId
+          && incoming().qaLogId == existing().qaLogId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(memberPath(orgId, request.auth.uid))
+          && canUpdateOrgEscalation(orgId);
+
+        allow delete: if false;
+      }
+
+      // 3h. Saved Answers (Phase 5 — Strictly private to owner UID)
+      match /savedAnswers/{savedId} {
+        allow get: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(savedId)
+          && hasActiveMemberDoc(orgId)
+          && (resource == null || (existing().orgId == orgId && existing().uid == request.auth.uid));
+
+        allow list: if isVerifiedUser()
+          && isValidId(orgId)
+          && hasActiveMemberDoc(orgId)
+          && resource.data.orgId == orgId
+          && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(savedId)
+          && isValidSavedAnswer(incoming(), orgId, savedId)
+          && hasActiveMemberDoc(orgId)
+          && incoming().uid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(savedId)
+          && isValidSavedAnswer(incoming(), orgId, savedId)
+          && hasActiveMemberDoc(orgId)
+          && existing().orgId == orgId
+          && existing().uid == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().orgId == existing().orgId
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(orgId)
+          && isValidId(savedId)
+          && hasActiveMemberDoc(orgId)
+          && existing().orgId == orgId
+          && existing().uid == request.auth.uid;
+      }
+    }
+  }
+}

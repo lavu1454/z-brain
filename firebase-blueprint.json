@@ -1,0 +1,302 @@
+{
+  "entities": {
+    "Organization": {
+      "title": "Organization",
+      "description": "Top-level tenant boundary isolating all Z-Brain records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Organisational department used for document audience scoping and ticket routing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Authoritative org-scoped membership and RBAC record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "verifiedEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["ADMIN", "OWNER", "EMPLOYEE"] },
+        "departmentId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerDepartmentIds": { "type": "array", "description": "Bounded list (max 20) of department IDs a Knowledge Owner may govern." },
+        "active": { "type": "boolean" },
+        "invitationId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "verifiedEmail", "displayName", "role", "departmentId", "ownerDepartmentIds", "active", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Admin-issued invitation binding a verified email address to an org, role, and department.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "emailLower": { "type": "string", "format": "email", "minLength": 5, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["ADMIN", "OWNER", "EMPLOYEE"] },
+        "departmentId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerDepartmentIds": { "type": "array", "description": "Bounded list (max 20) of department IDs assigned to an invited Knowledge Owner." },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "REVOKED"] },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "acceptedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "orgName", "emailLower", "role", "departmentId", "ownerDepartmentIds", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "UserDirectory": {
+      "title": "UserDirectory",
+      "description": "Private self-read-only pointer mapping an authenticated UID to its authoritative organisation ID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "orgId", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable org-scoped audit record without confidential payload content.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": { "type": "string", "enum": ["SUCCESS", "DENIED", "FAILURE"] },
+        "summary": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "actorId", "action", "targetId", "outcome", "timestamp"]
+    },
+    "Document": {
+      "title": "Document",
+      "description": "Authoritative org-scoped knowledge resource governing permissions, lifecycle, versioning, and active index generation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["POLICY", "GUIDE", "TRAINING", "ANNOUNCEMENT", "FINANCIAL", "SYSTEM_RECORD", "APPROVED_QA"] },
+        "sourceType": { "type": "string", "enum": ["PDF", "DOCX", "XLSX", "EML", "TXT", "JSON_CONNECTOR", "APPROVED_QA"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "ownerDepartmentId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "responsibleOwnerId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "audience": { "type": "string", "enum": ["ORG", "DEPARTMENT", "RESTRICTED"] },
+        "allowedUserIds": { "type": "array", "description": "Bounded list (max 50) of explicitly authorised UIDs for RESTRICTED audience." },
+        "publishedAllowedUserIds": { "type": "array", "description": "Non-empty ONLY when status == PUBLISHED and audience == RESTRICTED; mirrors allowedUserIds for composite-index-free Firestore queries." },
+        "policyKey": { "type": "string", "minLength": 0, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "effectiveFrom": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "effectiveTo": { "type": "string", "minLength": 0, "maxLength": 10 },
+        "supersedesId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "supersededById": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["UPLOADED", "PROCESSING", "PENDING_APPROVAL", "PUBLISHED", "FAILED", "REJECTED", "SUPERSEDED", "ARCHIVED"] },
+        "contentHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "operationId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "activeIndexGeneration": { "type": "integer" },
+        "stagingIndexGeneration": { "type": "integer" },
+        "chunkCount": { "type": "integer" },
+        "embeddingModel": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "embeddingDimensions": { "type": "integer" },
+        "sourceMetadata": { "type": "object" },
+        "errorCode": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "errorMessage": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "rejectionReason": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedBy": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "title", "category", "sourceType", "fileName", "ownerDepartmentId", "responsibleOwnerId", "audience", "allowedUserIds", "publishedAllowedUserIds", "policyKey", "version", "effectiveFrom", "effectiveTo", "supersedesId", "supersededById", "status", "contentHash", "operationId", "activeIndexGeneration", "stagingIndexGeneration", "chunkCount", "embeddingModel", "embeddingDimensions", "sourceMetadata", "errorCode", "errorMessage", "rejectionReason", "createdBy", "approvedBy", "createdAt", "updatedAt"]
+    },
+    "DocumentChunk": {
+      "title": "DocumentChunk",
+      "description": "Immutable staged/active extracted text, structured rows, source locator, and 768-dim embedding belonging to a parent Document.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "documentId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "indexGeneration": { "type": "integer" },
+        "chunkIndex": { "type": "integer" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "locator": { "type": "object" },
+        "structuredRows": { "type": "array" },
+        "embedding": { "type": "array" },
+        "embeddingModel": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "embeddingDimensions": { "type": "integer" },
+        "ready": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "documentId", "indexGeneration", "chunkIndex", "text", "locator", "structuredRows", "embedding", "embeddingModel", "embeddingDimensions", "ready", "createdAt"]
+    },
+    "SystemConnector": {
+      "title": "SystemConnector",
+      "description": "Admin-managed read-only JSON system connector state and sync history.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "sourceKind": { "type": "string", "enum": ["SYNTHETIC_FIXTURE", "ALLOWLISTED_HTTPS"] },
+        "departmentId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "audience": { "type": "string", "enum": ["ORG", "DEPARTMENT"] },
+        "active": { "type": "boolean" },
+        "lastSyncAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "lastSyncStatus": { "type": "string", "enum": ["SUCCESS", "FAILED", "NEVER"] },
+        "lastSyncRecordCount": { "type": "integer" },
+        "lastSyncDocumentId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "name", "sourceKind", "departmentId", "audience", "active", "lastSyncAt", "lastSyncStatus", "lastSyncRecordCount", "lastSyncDocumentId", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "QaInteractionLog": {
+      "title": "QaInteractionLog",
+      "description": "Append-only Q&A telemetry log storing question summary and cited document IDs without confidential chunk text.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "departmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "questionSummary": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "answerStatus": { "type": "string", "enum": ["ANSWERED", "INSUFFICIENT_EVIDENCE", "ESCALATED"] },
+        "citedDocumentIds": { "type": "array" },
+        "citedDepartmentIds": { "type": "array" },
+        "escalationId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "uid", "departmentId", "questionSummary", "answerStatus", "citedDocumentIds", "citedDepartmentIds", "escalationId", "createdAt"]
+    },
+    "EscalationTicket": {
+      "title": "EscalationTicket",
+      "description": "Department-routed unanswered question escalation with clarification exchange and optional Approved Q&A publication.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requesterDepartmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetDepartmentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assignedOwnerUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["OPEN", "IN_REVIEW", "NEEDS_CLARIFICATION", "RESOLVED", "REJECTED"] },
+        "question": { "type": "string", "minLength": 3, "maxLength": 1000 },
+        "contextNotes": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "clarificationPrompt": { "type": "string", "minLength": 0, "maxLength": 800 },
+        "clarificationReply": { "type": "string", "minLength": 0, "maxLength": 1200 },
+        "resolutionAnswer": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "rejectionReason": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "citedDocumentIds": { "type": "array" },
+        "publishedDocId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "qaLogId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "requesterUid", "requesterName", "requesterDepartmentId", "targetDepartmentId", "assignedOwnerUid", "status", "question", "contextNotes", "clarificationPrompt", "clarificationReply", "resolutionAnswer", "rejectionReason", "citedDocumentIds", "publishedDocId", "qaLogId", "createdAt", "updatedAt"]
+    },
+    "SavedAnswer": {
+      "title": "SavedAnswer",
+      "description": "User-private bookmarked Q&A answer with cited source version snapshots for freshness verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orgId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "question": { "type": "string", "minLength": 3, "maxLength": 1000 },
+        "answerText": { "type": "string", "minLength": 1, "maxLength": 6000 },
+        "citations": { "type": "array" },
+        "citedDocumentIds": { "type": "array" },
+        "qaLogId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "orgId", "uid", "title", "question", "answerText", "citations", "citedDocumentIds", "qaLogId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Organisational root documents."
+    },
+    "/organizations/{orgId}/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Org-scoped departments."
+    },
+    "/organizations/{orgId}/members/{uid}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Org-scoped active membership and RBAC records keyed by Firebase Auth UID."
+    },
+    "/invitations/{invitationId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Admin-managed invitations bound to verified email, orgId, role, and department."
+    },
+    "/userDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/UserDirectory" },
+      "description": "Private UID-to-orgId directory readable only by the matching authenticated user."
+    },
+    "/organizations/{orgId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only org-scoped audit trail."
+    },
+    "/organizations/{orgId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/Document" },
+      "description": "Org-scoped knowledge documents with permission, version, and approval lifecycle."
+    },
+    "/organizations/{orgId}/documents/{documentId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentChunk" },
+      "description": "Immutable extracted text chunks, structured rows, locators, and 768-dim embeddings gated by parent Document."
+    },
+    "/organizations/{orgId}/connectors/{connectorId}": {
+      "schema": { "$ref": "#/entities/SystemConnector" },
+      "description": "Admin-managed read-only JSON connector definitions and sync records."
+    },
+    "/organizations/{orgId}/qaLogs/{logId}": {
+      "schema": { "$ref": "#/entities/QaInteractionLog" },
+      "description": "Append-only Q&A query telemetry scoped by user, department owner, and admin."
+    },
+    "/organizations/{orgId}/escalations/{escalationId}": {
+      "schema": { "$ref": "#/entities/EscalationTicket" },
+      "description": "Department-routed question escalations, clarifications, and Approved Q&A resolutions."
+    },
+    "/organizations/{orgId}/savedAnswers/{savedId}": {
+      "schema": { "$ref": "#/entities/SavedAnswer" },
+      "description": "User-private saved Q&A bookmarks checked against live source version & audience state."
+    }
+  }
+}

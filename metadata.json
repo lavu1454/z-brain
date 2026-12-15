@@ -1,0 +1,6 @@
+{
+  "name": "Z-Brain",
+  "description": "Self-Improving, Evidence-Backed Business Knowledge Assistant for enterprise teams.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
