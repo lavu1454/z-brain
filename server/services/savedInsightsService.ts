@@ -141,6 +141,7 @@ async function evaluateCitationFreshness(
   member: Member,
   citation: SavedCitationSnapshot,
   docCache: Map<string, KnowledgeDocument | null>,
+  publishedBySupersedesId: Map<string, KnowledgeDocument[]>,
   current: Date
 ): Promise<SavedAnswerFreshnessNotice | null> {
   const loadDoc = async (docId: string): Promise<KnowledgeDocument | null> => {
@@ -164,28 +165,39 @@ async function evaluateCitationFreshness(
 
   const liveDoc = await loadDoc(citation.documentId);
   if (!liveDoc || !canMemberReadByAudience(member, liveDoc)) {
+    const candidates = publishedBySupersedesId.get(citation.documentId) ?? [];
+    const dueReplacement = candidates.find(
+      (d) =>
+        d.id !== citation.documentId &&
+        d.supersedesId === citation.documentId &&
+        isDocumentCurrentlyApplicable(d, current) &&
+        canMemberReadByAudience(member, d)
+    );
+    if (dueReplacement) {
+      return {
+        documentId: citation.documentId,
+        documentTitle: citation.documentTitle,
+        previousVersion: citation.documentVersion,
+        issue: 'SUPERSEDED',
+        replacementDocId: dueReplacement.id,
+        replacementTitle: dueReplacement.title,
+        replacementVersion: dueReplacement.version,
+        detail: `Superseded by ${dueReplacement.title} (v${dueReplacement.version}). Re-ask to verify against the updated version.`,
+      };
+    }
+
     return {
       documentId: citation.documentId,
-      documentTitle: citation.documentTitle,
+      documentTitle: 'Restricted Source',
       previousVersion: citation.documentVersion,
       issue: 'ACCESS_REVOKED',
-      detail: 'You no longer have permission to view the underlying source document.',
+      detail: 'You no longer have permission to view an underlying source document.',
     };
   }
 
   if (liveDoc.status === 'PUBLISHED') {
-    const deptDocs = await store.queryCollection<KnowledgeDocument>(
-      auth.idToken,
-      `organizations/${member.orgId}`,
-      'documents',
-      [
-        { field: 'orgId', op: 'EQUAL', value: member.orgId },
-        { field: 'status', op: 'EQUAL', value: 'PUBLISHED' },
-        { field: 'ownerDepartmentId', op: 'EQUAL', value: liveDoc.ownerDepartmentId },
-      ],
-      50
-    );
-    const dueReplacement = deptDocs.find(
+    const candidates = publishedBySupersedesId.get(liveDoc.id) ?? [];
+    const dueReplacement = candidates.find(
       (d) =>
         d.id !== liveDoc.id &&
         d.supersedesId === liveDoc.id &&
@@ -293,6 +305,24 @@ export async function listSavedAnswersWithFreshness(
   );
 
   const docCache = new Map<string, KnowledgeDocument | null>();
+  const publishedBySupersedesId = new Map<string, KnowledgeDocument[]>();
+  if (sorted.length > 0) {
+    const permittedPublished = await listPermittedDocuments(
+      auth,
+      member,
+      { status: 'PUBLISHED' },
+      { store, now }
+    );
+    for (const d of permittedPublished) {
+      docCache.set(d.id, d);
+      if (d.supersedesId) {
+        const arr = publishedBySupersedesId.get(d.supersedesId) ?? [];
+        arr.push(d);
+        publishedBySupersedesId.set(d.supersedesId, arr);
+      }
+    }
+  }
+
   const views: SavedAnswerView[] = [];
 
   for (const record of sorted) {
@@ -304,6 +334,7 @@ export async function listSavedAnswersWithFreshness(
         member,
         citation,
         docCache,
+        publishedBySupersedesId,
         current
       );
       if (notice) notices.push(notice);
@@ -316,11 +347,22 @@ export async function listSavedAnswersWithFreshness(
       }
     }
 
-    views.push({
-      ...record,
-      freshness: worst,
-      notices,
-    });
+    if (worst === 'ACCESS_REVOKED') {
+      views.push({
+        ...record,
+        answerText:
+          '[Content hidden: access to one or more underlying knowledge sources is no longer authorised for your account.]',
+        citations: [],
+        freshness: worst,
+        notices,
+      });
+    } else {
+      views.push({
+        ...record,
+        freshness: worst,
+        notices,
+      });
+    }
   }
 
   return views;

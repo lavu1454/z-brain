@@ -91,7 +91,7 @@ function isPrivateOrRestrictedIp(ip: string): boolean {
     const lower = ip.toLowerCase();
     if (lower === '::1' || lower === '::') return true;
     if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique local
-    if (lower.startsWith('fe80')) return true; // link-local
+    if (/^fe[89ab][0-9a-f]/.test(lower)) return true; // link-local fe80::/10
     if (lower.startsWith('::ffff:')) {
       return isPrivateOrRestrictedIp(lower.slice('::ffff:'.length));
     }
@@ -141,7 +141,7 @@ export async function validateAllowlistedConnectorUrl(
   if (
     reqParsed.origin !== allowParsed.origin ||
     reqParsed.pathname !== allowParsed.pathname ||
-    (allowParsed.search && reqParsed.search !== allowParsed.search)
+    reqParsed.search !== allowParsed.search
   ) {
     throw new ConnectorError(
       400,

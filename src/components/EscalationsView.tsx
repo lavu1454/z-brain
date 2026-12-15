@@ -56,7 +56,11 @@ export function EscalationsView({
 
   // Employee: new manual request form
   const [showNewForm, setShowNewForm] = useState(false);
-  const [newDeptId, setNewDeptId] = useState(currentMember.departmentId);
+  const [newDeptId, setNewDeptId] = useState(
+    activeDepts.find((d) => d.id === currentMember.departmentId)?.id ||
+      activeDepts[0]?.id ||
+      currentMember.departmentId
+  );
   const [newQuestion, setNewQuestion] = useState('');
   const [newContext, setNewContext] = useState('');
   const [creating, setCreating] = useState(false);
@@ -78,7 +82,7 @@ export function EscalationsView({
   const [resolutionAnswer, setResolutionAnswer] = useState('');
   const [publishAsQa, setPublishAsQa] = useState(true);
   const [qaTitle, setQaTitle] = useState('');
-  const [qaAudience, setQaAudience] = useState<'ORG' | 'DEPARTMENT'>('ORG');
+  const [qaAudience, setQaAudience] = useState<'ORG' | 'DEPARTMENT' | 'RESTRICTED'>('ORG');
 
   const [viewerDocId, setViewerDocId] = useState<string | null>(null);
 
@@ -114,6 +118,12 @@ export function EscalationsView({
   }
 
   useEffect(() => {
+    setActiveAction(null);
+    setNotice(null);
+    setError(null);
+    setClarifyPrompt('');
+    setResolutionAnswer('');
+    setRejectReason('');
     void loadTickets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
@@ -753,16 +763,17 @@ export function EscalationsView({
                                   <label className="block text-xs font-medium text-slate-600 mb-1">
                                     Approved Q&amp;A Audience
                                   </label>
-                                  <select
-                                    value={qaAudience}
-                                    onChange={(e) =>
-                                      setQaAudience(e.target.value as 'ORG' | 'DEPARTMENT')
-                                    }
-                                    className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg"
-                                  >
-                                    <option value="ORG">Organisation-wide</option>
-                                    <option value="DEPARTMENT">Department-only ({deptName})</option>
-                                  </select>
+                                    <select
+                                      value={qaAudience}
+                                      onChange={(e) =>
+                                        setQaAudience(e.target.value as 'ORG' | 'DEPARTMENT' | 'RESTRICTED')
+                                      }
+                                      className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg"
+                                    >
+                                      <option value="ORG">Organisation-wide</option>
+                                      <option value="DEPARTMENT">Department-only ({deptName})</option>
+                                      <option value="RESTRICTED">Restricted (Requester &amp; Owner only)</option>
+                                    </select>
                                 </div>
                               </div>
                             )}

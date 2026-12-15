@@ -116,7 +116,7 @@ async function embedSingleBatch(
     try {
       const response = await ai.models.embedContent({
         model,
-        contents: batch,
+        contents: batch.map((text) => ({ role: 'user', parts: [{ text }] })),
         config: {
           outputDimensionality: dimensions,
         },

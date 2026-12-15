@@ -695,13 +695,26 @@ async function findActiveDuplicateInDepartment(
   const parentPath = `organizations/${member.orgId}`;
   const queries: Array<Promise<KnowledgeDocument[]>> = [];
 
-  if (opts.audience === 'ORG' || opts.audience === 'DEPARTMENT') {
+  if (opts.audience === 'ORG') {
     queries.push(
       store.queryCollection<KnowledgeDocument>(auth.idToken, parentPath, 'documents', [
         { field: 'orgId', op: 'EQUAL', value: member.orgId },
         { field: 'ownerDepartmentId', op: 'EQUAL', value: opts.departmentId },
-        { field: 'audience', op: 'EQUAL', value: opts.audience },
+        { field: 'audience', op: 'EQUAL', value: 'ORG' },
       ])
+    );
+  } else if (opts.audience === 'DEPARTMENT') {
+    const filters: QueryFilter[] = [
+      { field: 'orgId', op: 'EQUAL', value: member.orgId },
+      { field: 'ownerDepartmentId', op: 'EQUAL', value: opts.departmentId },
+      { field: 'audience', op: 'EQUAL', value: 'DEPARTMENT' },
+    ];
+    // Admin list rules only permit cross-department DEPARTMENT queries when scoped to JSON_CONNECTOR
+    if (member.role === 'ADMIN' && opts.departmentId !== member.departmentId) {
+      filters.push({ field: 'sourceType', op: 'EQUAL', value: 'JSON_CONNECTOR' });
+    }
+    queries.push(
+      store.queryCollection<KnowledgeDocument>(auth.idToken, parentPath, 'documents', filters)
     );
   } else {
     queries.push(
@@ -787,7 +800,10 @@ async function writeChunksInBatches(
 ): Promise<void> {
   // Chunks subcollection rules evaluate 1 regex per chunk + <= 4 reads/exists,
   // so BATCH_SIZE = 4 stays safely under both 10 regex & 20 read caps (16 <= 20).
+  // Execute independent batch commits with bounded concurrency to speed up multi-chunk ingestion.
   const BATCH_SIZE = 4;
+  const BATCH_CONCURRENCY = 3;
+  const batches: CommitWrite[][] = [];
   for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
     const slice = chunks.slice(i, i + BATCH_SIZE);
     const writes: CommitWrite[] = slice.map((chunk) => {
@@ -814,8 +830,21 @@ async function writeChunksInBatches(
         serverTimestamps: ['createdAt'],
       };
     });
-    await store.commit(idToken, writes);
+    batches.push(writes);
   }
+
+  let nextIdx = 0;
+  async function runWorker(): Promise<void> {
+    while (nextIdx < batches.length) {
+      const current = nextIdx++;
+      await store.commit(idToken, batches[current]);
+    }
+  }
+  const workers = Array.from(
+    { length: Math.min(BATCH_CONCURRENCY, batches.length) },
+    () => runWorker()
+  );
+  await Promise.all(workers);
 }
 
 async function markDocumentFailedBestEffort(
@@ -883,6 +912,7 @@ export async function runIngestionPipelineForParsed(
     sourceMetadataFallback: SourceMetadata;
     allowAdminConnector?: boolean;
     rawFile?: { buffer: Buffer; originalname: string; mimetype: string };
+    deterministicDocId?: string;
   },
   deps?: DocumentServiceDeps
 ): Promise<KnowledgeDocument> {
@@ -1013,13 +1043,17 @@ export async function runIngestionPipelineForParsed(
   }
 
   // 6. Create initial UPLOADED document record
-  const docId = makeId('doc');
+  const docId = input.deterministicDocId || makeId('doc');
   const operationId = makeId('op');
-  const finalTitle = (
+  const rawTitle = (
     input.metadata.title?.trim() ||
     input.parsed?.inferredTitle ||
     input.fileName
   ).slice(0, BLUEPRINT_LIMITS.DOC_TITLE_MAX);
+  const finalTitle =
+    rawTitle.length >= BLUEPRINT_LIMITS.DOC_TITLE_MIN
+      ? rawTitle
+      : `${rawTitle || 'Untitled'} Document`.slice(0, BLUEPRINT_LIMITS.DOC_TITLE_MAX);
   const safeFileName = input.fileName.replace(/[\r\n]/g, '').slice(0, 200) || 'document';
   const version = (input.metadata.version?.trim() || '1.0').slice(
     0,
@@ -2510,11 +2544,7 @@ export async function getDocumentRecoveryStatus(
     `organizations/${orgId}/documents/${documentId}`
   );
   if (!doc || doc.orgId !== orgId) {
-    throw new DocumentServiceError(
-      403,
-      'DOCUMENT_ACCESS_DENIED',
-      'Only an assigned Knowledge Owner for this department can inspect recovery status for this document.'
-    );
+    throw new DocumentServiceError(404, 'DOCUMENT_NOT_FOUND', 'Document not found.');
   }
   if (!canRunDocumentPipeline(member, doc)) {
     throw new DocumentServiceError(
@@ -3447,7 +3477,8 @@ export async function publishApprovedQaDocument(
     question: string;
     answer: string;
     ownerDepartmentId: string;
-    audience: 'ORG' | 'DEPARTMENT';
+    audience: 'ORG' | 'DEPARTMENT' | 'RESTRICTED';
+    allowedUserIds?: string[];
     policyKey?: string;
   },
   deps?: DocumentServiceDeps
@@ -3458,6 +3489,35 @@ export async function publishApprovedQaDocument(
       'OWNER_REQUIRED',
       'Only an assigned Knowledge Owner for this department can publish Approved Q&A documents.'
     );
+  }
+
+  const { store } = getDeps(deps);
+  const deterministicId = `doc_qa_${input.escalationId
+    .replace(/^esc_/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48)}`;
+  const existing = await store.getDoc<KnowledgeDocument>(
+    auth.idToken,
+    `organizations/${member.orgId}/documents/${deterministicId}`
+  );
+  if (existing && existing.orgId === member.orgId) {
+    if (existing.status === 'PUBLISHED') {
+      return existing;
+    }
+    if (existing.status === 'PENDING_APPROVAL') {
+      return approveAndPublishDocument(auth, member, existing.id, deps);
+    }
+    if (existing.status === 'FAILED' || existing.status === 'UPLOADED') {
+      const recovered = await retryFailedDocument(auth, member, existing.id, deps);
+      if (recovered.status === 'PENDING_APPROVAL') {
+        return approveAndPublishDocument(auth, member, recovered.id, deps);
+      }
+      throw new DocumentServiceError(
+        409,
+        'APPROVED_QA_EMBEDDING_FAILED',
+        recovered.errorMessage || 'Approved Q&A could not be embedded cleanly for publishing.'
+      );
+    }
   }
 
   const combinedText = [
@@ -3477,6 +3537,7 @@ export async function publishApprovedQaDocument(
     auth,
     member,
     {
+      deterministicDocId: deterministicId,
       fileName: `approved_qa_${input.escalationId}.txt`,
       contentHash,
       metadata: {
@@ -3484,6 +3545,7 @@ export async function publishApprovedQaDocument(
         category: 'APPROVED_QA',
         ownerDepartmentId: input.ownerDepartmentId,
         audience: input.audience,
+        allowedUserIds: input.audience === 'RESTRICTED' ? input.allowedUserIds : [],
         policyKey: (input.policyKey || '').trim().slice(0, BLUEPRINT_LIMITS.DOC_POLICY_KEY_MAX),
         version: '1.0',
       },

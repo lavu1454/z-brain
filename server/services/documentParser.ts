@@ -48,16 +48,30 @@ export function sanitizePlainText(input: string): string {
   return input
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
-    // Strip HTML script/style blocks if any slipped through email/HTML
+    // Strip executable script/style blocks if any slipped through
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
     // Strip ASCII control characters except tab and newline
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
+}
+
+function stripHtmlMarkup(html: string): string {
+  return sanitizePlainText(html.replace(/<[^>]+>/g, ' '));
+}
+
+function isOle2EncryptedOffice(buffer: Buffer): boolean {
+  if (buffer.length < 8) return false;
+  const ole2Magic = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  if (!buffer.subarray(0, 8).equals(ole2Magic)) return false;
+  // Encrypted OOXML (.docx/.xlsx) packages store an EncryptedPackage stream in UTF-16LE or ASCII
+  return (
+    buffer.includes(Buffer.from('EncryptedPackage', 'utf16le')) ||
+    buffer.includes(Buffer.from('EncryptedPackage', 'ascii'))
+  );
 }
 
 export function detectSourceType(fileName: string, mimeType = ''): DocumentSourceType {
@@ -370,6 +384,13 @@ async function parseDocxBuffer(
   fileName: string,
   mimeType: string
 ): Promise<ParsedDocumentResult> {
+  if (isOle2EncryptedOffice(buffer)) {
+    throw new DocumentParseError(
+      422,
+      'PASSWORD_PROTECTED',
+      'This DOCX document is password-protected or encrypted. Remove encryption and upload an unlocked copy.'
+    );
+  }
   let html = '';
   try {
     const result = await mammoth.convertToHtml({ buffer });
@@ -400,7 +421,7 @@ async function parseDocxBuffer(
   let match: RegExpExecArray | null;
   while ((match = blockRegex.exec(html)) !== null) {
     const tag = match[1].toLowerCase();
-    const clean = sanitizePlainText(
+    const clean = stripHtmlMarkup(
       match[2]
         .replace(/&amp;/g, '&')
         .replace(/&lt;/g, '<')
@@ -526,6 +547,13 @@ async function parseXlsxBuffer(
   fileName: string,
   mimeType: string
 ): Promise<ParsedDocumentResult> {
+  if (isOle2EncryptedOffice(buffer)) {
+    throw new DocumentParseError(
+      422,
+      'PASSWORD_PROTECTED',
+      'This XLSX workbook is password-protected or encrypted. Remove workbook encryption and upload an unlocked copy.'
+    );
+  }
   const workbook = new ExcelJS.Workbook();
   try {
     // exceljs expects Uint8Array/Buffer compatible input
@@ -553,28 +581,41 @@ async function parseXlsxBuffer(
     const sheetName = sanitizePlainText(worksheet.name) || 'Sheet1';
     sheetNames.push(sheetName);
 
-    // Find first non-empty row as header row
+    // Detect table header row (prefer first row with >=2 non-empty cells if row 1 is a single-cell title banner)
     let headerRowNumber = 0;
     const headers: Array<{ colIndex: number; colLetter: string; name: string }> = [];
+    const seenHeaderCounts = new Map<string, number>();
 
+    const nonEmptyRows: Array<{ rowNumber: number; cells: Array<{ colIndex: number; colLetter: string; name: string }> }> = [];
     worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
-      if (headerRowNumber !== 0) return;
-      const candidateHeaders: Array<{ colIndex: number; colLetter: string; name: string }> = [];
+      if (nonEmptyRows.length >= 6) return;
+      const cells: Array<{ colIndex: number; colLetter: string; name: string }> = [];
       row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
         const val = extractSafeCellValue(cell);
         if (val !== null && String(val).trim() !== '') {
-          candidateHeaders.push({
+          cells.push({
             colIndex: colNumber,
             colLetter: columnNumberToLetter(colNumber),
-            name: String(val).trim().slice(0, 60),
+            name: String(val).trim().slice(0, 56),
           });
         }
       });
-      if (candidateHeaders.length > 0) {
-        headerRowNumber = rowNumber;
-        headers.push(...candidateHeaders);
+      if (cells.length > 0) {
+        nonEmptyRows.push({ rowNumber, cells });
       }
     });
+
+    const chosenHeaderRow =
+      nonEmptyRows.find((r) => r.cells.length >= 2) ?? nonEmptyRows[0];
+    if (chosenHeaderRow) {
+      headerRowNumber = chosenHeaderRow.rowNumber;
+      for (const cell of chosenHeaderRow.cells) {
+        const prevCount = seenHeaderCounts.get(cell.name) ?? 0;
+        seenHeaderCounts.set(cell.name, prevCount + 1);
+        const uniqueName = prevCount > 0 ? `${cell.name} (${prevCount + 1})`.slice(0, 60) : cell.name;
+        headers.push({ ...cell, name: uniqueName });
+      }
+    }
 
     if (headerRowNumber === 0 || headers.length === 0) continue;
 
@@ -613,11 +654,12 @@ async function parseXlsxBuffer(
     const columnLabels = headers.map((h) => `${h.colLetter}:${h.name}`);
     const headerSummary = `Sheet: ${sheetName}\nColumns: ${headers.map((h) => `${h.name} (${h.colLetter})`).join(', ')}`;
 
-    for (let i = 0; i < dataRows.length; i += ROWS_PER_CHUNK) {
-      const slice = dataRows.slice(i, i + ROWS_PER_CHUNK);
-      const rowStart = slice[0].rowNumber;
-      const rowEnd = slice[slice.length - 1].rowNumber;
-      const text = `${headerSummary}\n${slice.map((r) => r.summaryLine).join('\n')}`.slice(
+    let currentSlice: ExtractedDataRow[] = [];
+    const flushXlsxSlice = () => {
+      if (currentSlice.length === 0) return;
+      const rowStart = currentSlice[0].rowNumber;
+      const rowEnd = currentSlice[currentSlice.length - 1].rowNumber;
+      const text = `${headerSummary}\n${currentSlice.map((r) => r.summaryLine).join('\n')}`.slice(
         0,
         BLUEPRINT_LIMITS.MAX_CHUNK_TEXT_LENGTH
       );
@@ -633,9 +675,26 @@ async function parseXlsxBuffer(
           rowEnd,
           columns: columnLabels.slice(0, 20),
         },
-        structuredRows: slice.map((r) => r.record),
+        structuredRows: currentSlice.map((r) => r.record),
       });
+      currentSlice = [];
+    };
+
+    for (const row of dataRows) {
+      const candidateLen =
+        headerSummary.length +
+        1 +
+        currentSlice.reduce((sum, r) => sum + r.summaryLine.length + 1, 0) +
+        row.summaryLine.length;
+      if (
+        currentSlice.length >= ROWS_PER_CHUNK ||
+        (currentSlice.length > 0 && candidateLen > BLUEPRINT_LIMITS.MAX_CHUNK_TEXT_LENGTH)
+      ) {
+        flushXlsxSlice();
+      }
+      currentSlice.push(row);
     }
+    flushXlsxSlice();
   }
 
   return {
@@ -677,14 +736,12 @@ async function parseEmlBuffer(
   const sender = sanitizePlainText(rawSender).slice(0, 160);
   const sentDate = parsed.date ? parsed.date.toISOString().slice(0, 10) : '';
 
-  const rawBody =
+  const cleanBody =
     typeof parsed.text === 'string' && parsed.text.trim()
-      ? parsed.text
+      ? sanitizePlainText(parsed.text)
       : typeof parsed.html === 'string'
-        ? parsed.html
+        ? stripHtmlMarkup(parsed.html)
         : '';
-
-  const cleanBody = sanitizePlainText(rawBody);
   if (!cleanBody) {
     throw new DocumentParseError(
       400,

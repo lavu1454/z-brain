@@ -340,7 +340,7 @@ export const api = {
     apiRequest<{ document: KnowledgeDocument }>('/api/documents/upload', {
       method: 'POST',
       formData,
-      timeoutMs: 60000,
+      timeoutMs: 90000,
     }),
 
   updateDocument: (
@@ -378,7 +378,7 @@ export const api = {
   retryDocument: (id: string) =>
     apiRequest<{ document: KnowledgeDocument }>(
       `/api/documents/${encodeURIComponent(id)}/retry`,
-      { method: 'POST', timeoutMs: 60000 }
+      { method: 'POST', timeoutMs: 90000 }
     ),
 
   archiveDocument: (id: string) =>
@@ -398,12 +398,12 @@ export const api = {
       formData.append('file', file);
       return apiRequest<{ document: KnowledgeDocument }>(
         `/api/documents/${encodeURIComponent(id)}/resume`,
-        { method: 'POST', formData, timeoutMs: 60000 }
+        { method: 'POST', formData, timeoutMs: 90000 }
       );
     }
     return apiRequest<{ document: KnowledgeDocument }>(
       `/api/documents/${encodeURIComponent(id)}/resume`,
-      { method: 'POST', timeoutMs: 60000 }
+      { method: 'POST', timeoutMs: 90000 }
     );
   },
 
@@ -434,7 +434,7 @@ export const api = {
   }) =>
     apiRequest<{ connector: SystemConnectorRecord; document: KnowledgeDocument }>(
       '/api/connectors/import',
-      { method: 'POST', body: payload, timeoutMs: 60000 }
+      { method: 'POST', body: payload, timeoutMs: 90000 }
     ),
 
   getSamples: () => apiRequest<{ samples: SampleResourceInfo[] }>('/api/samples'),
@@ -501,14 +501,16 @@ export const api = {
       resolutionAnswer: string;
       publishAsApprovedQa?: boolean;
       qaTitle?: string;
-      qaAudience?: 'ORG' | 'DEPARTMENT';
+      qaQuestion?: string;
+      qaAudience?: 'ORG' | 'DEPARTMENT' | 'RESTRICTED';
+      qaAllowedUserIds?: string[];
       policyKey?: string;
       citedDocumentIds?: string[];
     }
   ) =>
     apiRequest<{ escalation: EscalationTicket; publishedDocument: KnowledgeDocument | null }>(
       `/api/escalations/${encodeURIComponent(id)}/resolve`,
-      { method: 'POST', body: payload, timeoutMs: 60000 }
+      { method: 'POST', body: payload, timeoutMs: 90000 }
     ),
 
   rejectEscalation: (id: string, rejectionReason: string) =>

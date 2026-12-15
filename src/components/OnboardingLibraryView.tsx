@@ -4,11 +4,13 @@ import {
   BookmarkCheck,
   BookOpen,
   ClipboardList,
+  ExternalLink,
   MessageSquare,
 } from 'lucide-react';
 import type { Department, KnowledgeDocument, Member, NavSectionId } from '../../shared/types';
 import { api } from '../lib/apiClient';
 import { KnowledgeHubView } from './KnowledgeHubView';
+import { SourceViewerDrawer } from './SourceViewerDrawer';
 
 interface OnboardingLibraryViewProps {
   currentMember: Member;
@@ -27,6 +29,7 @@ export function OnboardingLibraryView({
   const [savedCount, setSavedCount] = useState<number>(0);
   const [openRequestsCount, setOpenRequestsCount] = useState<number>(0);
   const [loadedStats, setLoadedStats] = useState(false);
+  const [viewingDocId, setViewingDocId] = useState<string | null>(null);
 
   const deptNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -159,9 +162,18 @@ export function OnboardingLibraryView({
                 ) : (
                   <ul className="space-y-2">
                     {orgHandbooks.map((doc) => (
-                      <li key={doc.id} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-slate-800 truncate">{doc.title}</span>
-                        <span className="font-mono text-slate-400 shrink-0">v{doc.version}</span>
+                      <li key={doc.id}>
+                        <button
+                          type="button"
+                          onClick={() => setViewingDocId(doc.id)}
+                          className="w-full flex items-center justify-between gap-2 text-xs text-left hover:text-teal-700 transition-colors"
+                        >
+                          <span className="font-medium text-slate-800 hover:text-teal-700 truncate inline-flex items-center gap-1.5">
+                            <ExternalLink className="w-3 h-3 text-teal-700 shrink-0" />
+                            <span className="truncate">{doc.title}</span>
+                          </span>
+                          <span className="font-mono text-slate-400 shrink-0">v{doc.version}</span>
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -179,9 +191,18 @@ export function OnboardingLibraryView({
                 ) : (
                   <ul className="space-y-2">
                     {deptStartingGuides.map((doc) => (
-                      <li key={doc.id} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-medium text-slate-800 truncate">{doc.title}</span>
-                        <span className="font-mono text-slate-400 shrink-0">v{doc.version}</span>
+                      <li key={doc.id}>
+                        <button
+                          type="button"
+                          onClick={() => setViewingDocId(doc.id)}
+                          className="w-full flex items-center justify-between gap-2 text-xs text-left hover:text-teal-700 transition-colors"
+                        >
+                          <span className="font-medium text-slate-800 hover:text-teal-700 truncate inline-flex items-center gap-1.5">
+                            <ExternalLink className="w-3 h-3 text-teal-700 shrink-0" />
+                            <span className="truncate">{doc.title}</span>
+                          </span>
+                          <span className="font-mono text-slate-400 shrink-0">v{doc.version}</span>
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -222,6 +243,11 @@ export function OnboardingLibraryView({
         mode="employee_library"
         currentMember={currentMember}
         departments={departments}
+      />
+
+      <SourceViewerDrawer
+        documentId={viewingDocId}
+        onClose={() => setViewingDocId(null)}
       />
     </div>
   );

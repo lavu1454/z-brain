@@ -231,11 +231,15 @@ export function PeopleDepartmentsView({
         active: editActive,
       });
       setMembers((prev) => prev.map((m) => (m.uid === res.member.uid ? res.member : m)));
+      const editedSelf = editingMember.uid === currentMember.uid;
       setEditingMember(null);
       setBanner({
         type: 'success',
         text: `Updated access for ${res.member.displayName}.`,
       });
+      if (editedSelf) {
+        await onRefreshSession();
+      }
       void loadAdminData();
     } catch (err) {
       setBanner({

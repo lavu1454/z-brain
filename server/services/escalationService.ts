@@ -513,7 +513,9 @@ export async function resolveEscalation(
     resolutionAnswer: string;
     publishAsApprovedQa?: boolean;
     qaTitle?: string;
-    qaAudience?: 'ORG' | 'DEPARTMENT';
+    qaQuestion?: string;
+    qaAudience?: 'ORG' | 'DEPARTMENT' | 'RESTRICTED';
+    qaAllowedUserIds?: string[];
     policyKey?: string;
     citedDocumentIds?: string[];
   },
@@ -548,19 +550,29 @@ export async function resolveEscalation(
       embedTexts: deps?.embedTexts,
       now: deps?.now,
     };
+    const sanitizedQuestion = (input.qaQuestion?.trim() || esc.question).slice(
+      0,
+      BLUEPRINT_LIMITS.QUESTION_MAX
+    );
     const defaultTitle =
       input.qaTitle?.trim() ||
-      `Approved Q&A: ${esc.question.slice(0, 110)}`;
+      `Approved Q&A: ${sanitizedQuestion.slice(0, 110)}`;
+    const audience = input.qaAudience ?? 'ORG';
+    const allowedUserIds =
+      audience === 'RESTRICTED'
+        ? Array.from(new Set([...(input.qaAllowedUserIds ?? []), esc.requesterUid, member.uid]))
+        : [];
     publishedDocument = await publishApprovedQaDocument(
       auth,
       member,
       {
         escalationId: esc.id,
         title: defaultTitle,
-        question: esc.question,
+        question: sanitizedQuestion,
         answer: cleanAnswer,
         ownerDepartmentId: esc.targetDepartmentId,
-        audience: input.qaAudience ?? 'ORG',
+        audience,
+        allowedUserIds,
         policyKey: input.policyKey,
       },
       docDeps
