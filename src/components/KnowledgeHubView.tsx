@@ -40,6 +40,7 @@ import {
 } from '../../shared/types';
 import {
   canManageDepartmentDocument,
+  canMemberReadChunks,
   canRunDocumentPipeline,
 } from '../../shared/authorization';
 import { api, ApiClientError, type ConnectorCatalogItem } from '../lib/apiClient';
@@ -717,6 +718,10 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
       setUploadError('Select a PDF, DOCX, XLSX, EML, or TXT file first.');
       return;
     }
+    if (selectedFile.size > BLUEPRINT_LIMITS.MAX_FILE_BYTES) {
+      setUploadError('File exceeds the 5 MB demo upload limit. Please select a smaller file.');
+      return;
+    }
     if (!uploadDepartmentId || !ownedDepartments.some((d) => d.id === uploadDepartmentId)) {
       setUploadError('Select one of your assigned owner departments before uploading.');
       return;
@@ -1320,6 +1325,7 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredDocuments.map((doc) => {
                   const canManageThisDoc = canManageDepartmentDocument(currentMember, doc);
+                  const canViewSource = canMemberReadChunks(currentMember, doc);
                   const canRetryThisDoc =
                     doc.status === 'FAILED' &&
                     doc.chunkCount > 0 &&
@@ -1335,13 +1341,19 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                             <FormatIcon type={doc.sourceType} />
                           </div>
                           <div className="min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => setViewingSourceId(doc.id)}
-                              className="font-medium text-slate-900 hover:text-teal-700 text-left break-words"
-                            >
-                              {doc.title}
-                            </button>
+                            {canViewSource ? (
+                              <button
+                                type="button"
+                                onClick={() => setViewingSourceId(doc.id)}
+                                className="font-medium text-slate-900 hover:text-teal-700 text-left break-words"
+                              >
+                                {doc.title}
+                              </button>
+                            ) : (
+                              <span className="font-medium text-slate-900 text-left break-words">
+                                {doc.title}
+                              </span>
+                            )}
                             <div className="mt-0.5 text-xs text-slate-500 truncate">
                               {doc.category.replace('_', ' ')} · {doc.sourceType.replace('_', ' ')}
                               {doc.policyKey ? ` · ${doc.policyKey}` : ''}
@@ -1472,14 +1484,16 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                           {/* PENDING APPROVAL: View, Approve & Publish, Reject (plus Edit Details before approval) */}
                           {doc.status === 'PENDING_APPROVAL' && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => setViewingSourceId(doc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>View</span>
-                              </button>
+                              {canViewSource && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingSourceId(doc.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                              )}
 
                               {canManageThisDoc && (
                                 <>
@@ -1528,14 +1542,16 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                           {/* UPLOADED (Incomplete): View, Resume Processing, Cancel Upload */}
                           {doc.status === 'UPLOADED' && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => setViewingSourceId(doc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>View</span>
-                              </button>
+                              {canViewSource && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingSourceId(doc.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                              )}
 
                               {canManageThisDoc && (
                                 <>
@@ -1652,14 +1668,16 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                           {/* SUPERSEDED or ARCHIVED: View & History */}
                           {(doc.status === 'SUPERSEDED' || doc.status === 'ARCHIVED') && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => setViewingSourceId(doc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>View</span>
-                              </button>
+                              {canViewSource && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingSourceId(doc.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => void openHistoryModal(doc)}
@@ -1674,14 +1692,16 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
                           {/* REJECTED: View & History */}
                           {doc.status === 'REJECTED' && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => setViewingSourceId(doc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                <span>View</span>
-                              </button>
+                              {canViewSource && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingSourceId(doc.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                              )}
                               {!isEmployeeView && (
                                 <button
                                   type="button"
@@ -2816,8 +2836,11 @@ export function KnowledgeHubView({ mode, currentMember, departments }: Knowledge
               <button
                 type="button"
                 onClick={async () => {
+                  const targetId = progressDoc.id;
                   await loadData();
-                  await openProgressModal(progressDoc);
+                  const latestRes = await api.getDocuments().catch(() => null);
+                  const refreshed = latestRes?.documents.find((d) => d.id === targetId);
+                  await openProgressModal(refreshed ?? progressDoc);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50"
               >

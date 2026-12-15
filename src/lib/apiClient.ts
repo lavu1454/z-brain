@@ -501,7 +501,9 @@ export const api = {
       resolutionAnswer: string;
       publishAsApprovedQa?: boolean;
       qaTitle?: string;
-      qaAudience?: 'ORG' | 'DEPARTMENT';
+      qaQuestion?: string;
+      qaAudience?: 'ORG' | 'DEPARTMENT' | 'RESTRICTED';
+      qaAllowedUserIds?: string[];
       policyKey?: string;
       citedDocumentIds?: string[];
     }

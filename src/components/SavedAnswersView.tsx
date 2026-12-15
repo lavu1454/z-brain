@@ -238,32 +238,40 @@ export function SavedAnswersView({ onReaskQuestion }: SavedAnswersViewProps) {
                   </div>
                 )}
 
-                <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed max-w-3xl">
-                  {item.answerText}
-                </p>
+                {item.freshness === 'ACCESS_REVOKED' ? (
+                  <p className="text-sm text-rose-800 bg-rose-50/70 border border-rose-200 rounded-lg px-4 py-3 leading-relaxed">
+                    Content hidden: your permission to view one or more underlying knowledge sources was revoked or withdrawn.
+                  </p>
+                ) : (
+                  <>
+                    <p className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed max-w-3xl">
+                      {item.answerText}
+                    </p>
 
-                {item.citations.length > 0 && (
-                  <div className="pt-3 border-t border-slate-100 space-y-2">
-                    <p className="text-xs font-medium text-slate-500">Cited Sources at Save Time</p>
-                    <div className="flex flex-wrap gap-2">
-                      {item.citations.map((cit, idx) => (
-                        <button
-                          key={`${cit.documentId}:${cit.chunkId}:${idx}`}
-                          type="button"
-                          onClick={() => {
-                            setViewerDocId(cit.documentId);
-                            setViewerChunkId(cit.chunkId || undefined);
-                          }}
-                          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap"
-                        >
-                          <ExternalLink className="w-3 h-3 text-teal-700" />
-                          <span>
-                            {cit.documentTitle} · v{cit.documentVersion}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                    {item.citations.length > 0 && (
+                      <div className="pt-3 border-t border-slate-100 space-y-2">
+                        <p className="text-xs font-medium text-slate-500">Cited Sources at Save Time</p>
+                        <div className="flex flex-wrap gap-2">
+                          {item.citations.map((cit, idx) => (
+                            <button
+                              key={`${cit.documentId}:${cit.chunkId}:${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setViewerDocId(cit.documentId);
+                                setViewerChunkId(cit.chunkId || undefined);
+                              }}
+                              className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg whitespace-nowrap"
+                            >
+                              <ExternalLink className="w-3 h-3 text-teal-700" />
+                              <span>
+                                {cit.documentTitle} · v{cit.documentVersion}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </article>
             );

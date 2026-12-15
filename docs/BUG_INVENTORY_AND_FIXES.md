@@ -71,3 +71,20 @@
   - Scoped `savedInsightsService.ts` via `listPermittedDocuments`, added `sourceType: JSON_CONNECTOR` filter, padded 1-char titles, handled 404 in `getDocumentRecoveryStatus`, bounded chunk batch concurrency, and used `os.tmpdir()` in `server/firestoreRest.ts`.
   - Added `signInWithRedirect` + `completeGoogleRedirectSignIn` fallback in `src/lib/firebase.ts` and `src/App.tsx`.
   - Added `Archive` action on `FAILED` documents in `KnowledgeHubView.tsx`, clickable Source Viewer links in `OnboardingLibraryView.tsx`, and department fallback in `EscalationsView.tsx`.
+
+## 11. Independent QA Audit — Saved Answers Revocation Leak & Employee Supersession Misclassification (P0)
+
+- **Symptom:** (1) When `freshness === 'ACCESS_REVOKED'`, `listSavedAnswersWithFreshness` returned full `answerText` and `citations` excerpts and `SavedAnswersView.tsx` rendered them; (2) When an `ORG` policy was immediately superseded (`SUPERSEDED`) or archived (`ARCHIVED`), Employees received HTTP `403` from Firestore rules on `loadDoc(citation.documentId)` and falsely saw `ACCESS_REVOKED` instead of `SUPERSEDED` + replacement link.
+- **Root Cause:** `evaluateCitationFreshness` checked `!liveDoc` before checking `publishedBySupersedesId`, and `listSavedAnswersWithFreshness` / `SavedAnswersView.tsx` did not redact/hide content on `ACCESS_REVOKED`.
+- **Fix Implemented:** Updated `server/services/savedInsightsService.ts` to check `publishedBySupersedesId` before returning `ACCESS_REVOKED`, redact `answerText`/`citations` server-side on `ACCESS_REVOKED`, and updated `src/components/SavedAnswersView.tsx` to hide content when revoked. Verified in `tests/phase7.qa_certification.test.ts`.
+
+## 12. Independent QA Audit — Tamil Tokenizer, Prompt Breakout Escaping, Parser & SSRF Hardening (P1/P2)
+
+- **Symptom:** `tokenizeQuery` stripped non-ASCII/Tamil characters; document titles/locators sat outside `<untrusted_document_content>` tags; malformed Gemini JSON aborted without retry; transient embedding outages failed hard; OLE2 encrypted DOCX/XLSX were reported as corrupt; `sanitizePlainText` stripped `< 10` math comparisons; XLSX banner/duplicate headers & 8,000-char slicing could lose data; SSRF missed `fe80::/10` (`fe80`–`febf`) and empty allowlist query strings; Admin `View` button triggered 403 on unpublished drafts.
+- **Fix Implemented:**
+  - `server/services/qaService.ts`: Unicode `\p{L}\p{N}` tokenizer, full `<untrusted_document_content>` metadata wrapping + tag escaping, Zod response schema + 1x malformed-JSON retry, keyword-only degraded fallback on retryable embedding errors, and tightened verbatim-number prompt Rule 2.
+  - `server/services/documentParser.ts`: OLE2 `EncryptedPackage` detection (`422 PASSWORD_PROTECTED`), HTML-only tag stripping, banner-row header detection + duplicate header disambiguation + dynamic XLSX chunk flush.
+  - `server/services/connectorService.ts`: Full `fe80::/10` IPv6 link-local block + unconditional `reqParsed.search !== allowParsed.search`.
+  - `server/services/documentService.ts`, `escalationService.ts`, `api.ts`, `apiClient.ts`, `EscalationsView.tsx`: Deterministic `doc_qa_<id>` idempotency, `RESTRICTED` `APPROVED_QA` audience, and mode-switch state reset.
+  - `KnowledgeHubView.tsx`, `PeopleDepartmentsView.tsx`, `server.ts`: `canMemberReadChunks` `View` gating, `5 MB` client check, fresh `progressDoc` reload, self-edit session refresh, and `X-Frame-Options: DENY`.
+  - Restored `package-lock.json` (`npm i --package-lock-only --legacy-peer-deps`) for reproducible npm installs and `npm audit`.

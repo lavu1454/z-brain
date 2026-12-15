@@ -371,7 +371,14 @@ const resolveEscalationSchema = z
       .min(BLUEPRINT_LIMITS.DOC_TITLE_MIN)
       .max(BLUEPRINT_LIMITS.DOC_TITLE_MAX)
       .optional(),
-    qaAudience: z.enum(['ORG', 'DEPARTMENT']).optional().default('ORG'),
+    qaQuestion: z
+      .string()
+      .trim()
+      .min(BLUEPRINT_LIMITS.QUESTION_MIN)
+      .max(BLUEPRINT_LIMITS.QUESTION_MAX)
+      .optional(),
+    qaAudience: z.enum(['ORG', 'DEPARTMENT', 'RESTRICTED']).optional().default('ORG'),
+    qaAllowedUserIds: z.array(idSchema).max(BLUEPRINT_LIMITS.DOC_ALLOWED_USERS_MAX).optional().default([]),
     policyKey: policyKeySchema.optional(),
     citedDocumentIds: z.array(idSchema).max(10).optional().default([]),
   })

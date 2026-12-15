@@ -912,6 +912,7 @@ export async function runIngestionPipelineForParsed(
     sourceMetadataFallback: SourceMetadata;
     allowAdminConnector?: boolean;
     rawFile?: { buffer: Buffer; originalname: string; mimetype: string };
+    deterministicDocId?: string;
   },
   deps?: DocumentServiceDeps
 ): Promise<KnowledgeDocument> {
@@ -1042,7 +1043,7 @@ export async function runIngestionPipelineForParsed(
   }
 
   // 6. Create initial UPLOADED document record
-  const docId = makeId('doc');
+  const docId = input.deterministicDocId || makeId('doc');
   const operationId = makeId('op');
   const rawTitle = (
     input.metadata.title?.trim() ||
@@ -3476,7 +3477,8 @@ export async function publishApprovedQaDocument(
     question: string;
     answer: string;
     ownerDepartmentId: string;
-    audience: 'ORG' | 'DEPARTMENT';
+    audience: 'ORG' | 'DEPARTMENT' | 'RESTRICTED';
+    allowedUserIds?: string[];
     policyKey?: string;
   },
   deps?: DocumentServiceDeps
@@ -3487,6 +3489,35 @@ export async function publishApprovedQaDocument(
       'OWNER_REQUIRED',
       'Only an assigned Knowledge Owner for this department can publish Approved Q&A documents.'
     );
+  }
+
+  const { store } = getDeps(deps);
+  const deterministicId = `doc_qa_${input.escalationId
+    .replace(/^esc_/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 48)}`;
+  const existing = await store.getDoc<KnowledgeDocument>(
+    auth.idToken,
+    `organizations/${member.orgId}/documents/${deterministicId}`
+  );
+  if (existing && existing.orgId === member.orgId) {
+    if (existing.status === 'PUBLISHED') {
+      return existing;
+    }
+    if (existing.status === 'PENDING_APPROVAL') {
+      return approveAndPublishDocument(auth, member, existing.id, deps);
+    }
+    if (existing.status === 'FAILED' || existing.status === 'UPLOADED') {
+      const recovered = await retryFailedDocument(auth, member, existing.id, deps);
+      if (recovered.status === 'PENDING_APPROVAL') {
+        return approveAndPublishDocument(auth, member, recovered.id, deps);
+      }
+      throw new DocumentServiceError(
+        409,
+        'APPROVED_QA_EMBEDDING_FAILED',
+        recovered.errorMessage || 'Approved Q&A could not be embedded cleanly for publishing.'
+      );
+    }
   }
 
   const combinedText = [
@@ -3506,6 +3537,7 @@ export async function publishApprovedQaDocument(
     auth,
     member,
     {
+      deterministicDocId: deterministicId,
       fileName: `approved_qa_${input.escalationId}.txt`,
       contentHash,
       metadata: {
@@ -3513,6 +3545,7 @@ export async function publishApprovedQaDocument(
         category: 'APPROVED_QA',
         ownerDepartmentId: input.ownerDepartmentId,
         audience: input.audience,
+        allowedUserIds: input.audience === 'RESTRICTED' ? input.allowedUserIds : [],
         policyKey: (input.policyKey || '').trim().slice(0, BLUEPRINT_LIMITS.DOC_POLICY_KEY_MAX),
         version: '1.0',
       },
