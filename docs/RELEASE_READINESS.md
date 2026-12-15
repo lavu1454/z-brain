@@ -10,7 +10,7 @@
 
 | Gate | Status | Evidence |
 |---|---|---|
-| Mandatory requirements mapped to implementation & evidence | **PASS** | `docs/REQUIREMENTS_TRACEABILITY_MATRIX.md` (`24` tracked items: `18` PASS, `4` PARTIAL, `0` FAIL, `2` NOT VERIFIED) |
+| Mandatory requirements mapped to implementation & evidence | **PARTIAL** | `docs/REQUIREMENTS_TRACEABILITY_MATRIX.md` (`19` tracked items: `13` PASS, `3` PARTIAL, `2` FAIL [`REQ-17` Notifications, `REQ-18` Feedback], `1` NOT VERIFIED [`REQ-19` Public Hosting]) |
 | Zero unresolved P0 or P1 defects | **PASS** | All P0/P1 defects found during live testing and independent audit are resolved (`BUG_INVENTORY_AND_FIXES.md`) |
 | Live authenticated browser verification across all 3 roles | **PASS** | Owner (`lavu09c@gmail.com`), Admin (`kee8165.001@gmail.com`), Employee (`lavs09c@gmail.com`) verified on `http://localhost:3000` with `0` console errors and `0` unexpected failed HTTP requests |
 | Core document ingestion & multi-format retrieval | **PASS** | `PDF`, `DOCX`, `XLSX`, `EML`, `TXT`, `JSON_CONNECTOR`, and `APPROVED_QA` verified end-to-end |
